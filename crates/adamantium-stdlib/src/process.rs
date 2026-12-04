@@ -48,7 +48,7 @@ impl Command {
         let mut command = std::process::Command::new(&self.program);
         command
             .args(&self.arguments)
-            .envs(self.environment.iter().cloned());
+            .envs(self.environment.iter().map(|(name, value)| (name, value)));
         if let Some(directory) = &self.directory {
             command.current_dir(directory);
         }

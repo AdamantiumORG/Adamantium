@@ -1,16 +1,28 @@
+use std::fmt::Write;
+
 pub fn emit(instructions: &[adamantium_ir::Instruction]) -> String {
-    let _integer_type = adamantium_types::PrimitiveType::Int;
-    instructions
-        .iter()
-        .map(|instruction| match instruction {
-            adamantium_ir::Instruction::Constant { value, .. } => format!("mov rax, {value}\n"),
-            adamantium_ir::Instruction::Return => "ret\n".to_owned(),
-        })
-        .collect()
+    let mut assembly = String::new();
+    for instruction in instructions {
+        emit_instruction(&mut assembly, instruction);
+    }
+    assembly
+}
+
+fn emit_instruction(assembly: &mut String, instruction: &adamantium_ir::Instruction) {
+    match instruction {
+        adamantium_ir::Instruction::Constant { value, .. } => {
+            writeln!(assembly, "mov rax, {value}").unwrap();
+        }
+        adamantium_ir::Instruction::Return => assembly.push_str("ret\n"),
+    }
 }
 
 pub fn emit_program(program: &adamantium_ir::Program) -> String {
-    emit_program_with_spans(program).assembly
+    let mut assembly = String::new();
+    for instruction in &program.instructions {
+        emit_instruction(&mut assembly, &instruction.instruction);
+    }
+    assembly
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,18 +32,15 @@ pub struct EmittedProgram {
 }
 
 pub fn emit_program_with_spans(program: &adamantium_ir::Program) -> EmittedProgram {
-    let instructions = program
-        .instructions
-        .iter()
-        .map(|instruction| instruction.instruction.clone())
-        .collect::<Vec<_>>();
+    let mut assembly = String::new();
+    let mut instruction_spans = Vec::with_capacity(program.instructions.len());
+    for instruction in &program.instructions {
+        emit_instruction(&mut assembly, &instruction.instruction);
+        instruction_spans.push(instruction.span);
+    }
     EmittedProgram {
-        assembly: emit(&instructions),
-        instruction_spans: program
-            .instructions
-            .iter()
-            .map(|instruction| instruction.span)
-            .collect(),
+        assembly,
+        instruction_spans,
     }
 }
 

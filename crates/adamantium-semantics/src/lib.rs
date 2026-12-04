@@ -7,9 +7,9 @@ pub fn analyze(
     let mut seen = std::collections::HashSet::new();
     parsed
         .identifiers
-        .into_iter()
+        .iter()
         .filter_map(|identifier| {
-            if seen.insert(identifier.name.clone()) {
+            if seen.insert(identifier.name.as_str()) {
                 None
             } else {
                 Some(adamantium_diagnostics::Diagnostic::at_stage(
@@ -41,11 +41,11 @@ pub fn resolve(
 ) -> Result<Resolution, Vec<adamantium_diagnostics::Diagnostic>> {
     let mut symbols = adamantium_hir::SymbolInterner::default();
     let mut definitions = Vec::new();
-    let mut defined = std::collections::HashMap::new();
+    let mut defined = std::collections::HashSet::new();
     let mut diagnostics = Vec::new();
     for identifier in &parsed.identifiers {
         let symbol = symbols.intern(&identifier.name);
-        if defined.contains_key(&symbol) {
+        if !defined.insert(symbol) {
             diagnostics.push(adamantium_diagnostics::Diagnostic::at_stage(
                 adamantium_diagnostics::Stage::NameResolution,
                 adamantium_diagnostics::Severity::Error,
@@ -57,7 +57,6 @@ pub fn resolve(
         }
         let id =
             adamantium_hir::DefId(u32::try_from(definitions.len()).expect("too many definitions"));
-        defined.insert(symbol, id);
         definitions.push(ResolvedDefinition {
             id,
             symbol,

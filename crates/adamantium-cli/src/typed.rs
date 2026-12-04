@@ -583,9 +583,8 @@ impl Checker<'_> {
                     });
                 }
                 if let Type::Optional(inner) = object.ty
-                    && Type::from_id(inner).is_some_and(|ty| matches!(ty, Type::Class(_)))
+                    && let Some(ty @ Type::Class(_)) = Type::from_id(inner)
                 {
-                    let ty = Type::from_id(inner).unwrap();
                     object = Expression {
                         ty,
                         kind: Kind::Unwrap(Box::new(object), position.line()),
@@ -630,9 +629,8 @@ impl Checker<'_> {
                     });
                 }
                 if let Type::Optional(inner) = object.ty
-                    && Type::from_id(inner).is_some_and(|ty| matches!(ty, Type::Class(_)))
+                    && let Some(ty @ Type::Class(_)) = Type::from_id(inner)
                 {
-                    let ty = Type::from_id(inner).unwrap();
                     object = Expression {
                         ty,
                         kind: Kind::Unwrap(Box::new(object), position.line()),

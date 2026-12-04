@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -805,16 +805,14 @@ fn run_tests(root: &Path, filter: Option<&str>, verbose: bool) -> Result<ExitCod
     }
     .max(1)
     .min(prepared.len());
-    let queue = Arc::new(Mutex::new(prepared));
-    let results = Arc::new(Mutex::new(
-        (0..tests.len()).map(|_| None).collect::<Vec<_>>(),
-    ));
-    let stop = Arc::new(AtomicBool::new(false));
+    let queue = Mutex::new(prepared);
+    let results = Mutex::new((0..tests.len()).map(|_| None).collect::<Vec<_>>());
+    let stop = AtomicBool::new(false);
     thread::scope(|scope| {
         for _ in 0..worker_limit {
-            let queue = Arc::clone(&queue);
-            let results = Arc::clone(&results);
-            let stop = Arc::clone(&stop);
+            let queue = &queue;
+            let results = &results;
+            let stop = &stop;
             scope.spawn(move || {
                 loop {
                     if stop.load(Ordering::Acquire)
@@ -840,7 +838,7 @@ fn run_tests(root: &Path, filter: Option<&str>, verbose: bool) -> Result<ExitCod
     let mut passed = 0;
     let mut failed = 0;
     let mut skipped = 0;
-    for result in Arc::into_inner(results).unwrap().into_inner().unwrap() {
+    for result in results.into_inner().unwrap() {
         let Some((test, output)) = result else {
             skipped += 1;
             continue;

@@ -555,8 +555,8 @@ impl Layout {
 
     fn matching_brace(&self, open: usize) -> usize {
         let mut depth = 0usize;
-        for j in open..self.toks.len() {
-            match self.toks[j].kind {
+        for (j, token) in self.toks.iter().enumerate().skip(open) {
+            match token.kind {
                 Kind::Sym('{') => depth += 1,
                 Kind::Sym('}') => {
                     depth = depth.saturating_sub(1);
@@ -576,8 +576,8 @@ impl Layout {
         let mut start = open + 1;
         let (mut parens, mut brackets, mut braces) = (0usize, 0usize, 0usize);
         let mut has_commas = false;
-        for j in open + 1..close {
-            match self.toks[j].kind {
+        for (j, token) in self.toks.iter().enumerate().take(close).skip(open + 1) {
+            match token.kind {
                 Kind::Sym('(') => parens += 1,
                 Kind::Sym(')') => parens = parens.saturating_sub(1),
                 Kind::Sym('[') => brackets += 1,
