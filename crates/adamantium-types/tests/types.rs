@@ -5,3 +5,61 @@ fn infers_default_integer() {
         adamantium_types::PrimitiveType::Int
     );
 }
+
+#[test]
+fn displays_nested_lists_optionals_and_lossy_strings() {
+    use adamantium_types::{Type, Value, display};
+    let values = [Value { lo: 0, hi: 1 }, Value { lo: 0, hi: 0 }];
+    let inner = Value {
+        lo: values.as_ptr() as u64,
+        hi: values.len() as u64,
+    };
+    let lists = [inner, Value::default()];
+    let outer = Value {
+        lo: lists.as_ptr() as u64,
+        hi: lists.len() as u64,
+    };
+    let optional = Type::Optional(Type::I32.id());
+    assert_eq!(
+        display(outer, Type::List(Type::List(optional.id()).id())).unwrap(),
+        "[[0, None], []]"
+    );
+    let bytes = b"hello\xffworld";
+    let string = Value {
+        lo: bytes.as_ptr() as u64,
+        hi: bytes.len() as u64,
+    };
+    let boxed = Value {
+        lo: &string as *const Value as u64,
+        hi: 2,
+    };
+    assert_eq!(
+        display(boxed, Type::Optional(Type::String.id())).unwrap(),
+        "hello\u{fffd}world"
+    );
+}
+
+#[test]
+fn display_preserves_validation_errors() {
+    use adamantium_types::{Type, Value, display};
+    let invalid = Value { lo: 0, hi: 1 };
+    for (ty, message) in [
+        (Type::String, "invalid string pointer"),
+        (Type::List(Type::I32.id()), "invalid List pointer"),
+    ] {
+        assert_eq!(display(invalid, ty).unwrap_err(), message);
+    }
+    let values = [invalid];
+    let list = Value {
+        lo: values.as_ptr() as u64,
+        hi: 1,
+    };
+    assert_eq!(
+        display(list, Type::List(Type::String.id())).unwrap_err(),
+        "invalid string pointer"
+    );
+    assert_eq!(
+        display(Value { lo: 0, hi: 2 }, Type::Optional(Type::String.id())).unwrap_err(),
+        "invalid boxed optional value"
+    );
+}

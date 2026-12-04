@@ -21,7 +21,6 @@ adamantium-testing = { path = "../adamantium-testing" }
 adamantium-types = { path = "../adamantium-types" }
 adamantium-wasm = { path = "../adamantium-wasm" }
 toml.workspace = true
-rustc_apfloat.workspace = true
 
 [dev-dependencies]
 wat.workspace = true

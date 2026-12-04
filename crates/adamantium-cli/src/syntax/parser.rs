@@ -198,7 +198,7 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
         .collect::<HashSet<_>>();
     let mut implementations = HashSet::new();
     for index in 0..tokens.len().saturating_sub(2) {
-        if tokens[index].0 != Token::Word("class".into()) {
+        if !tokens[index].0.is_word("class") {
             continue;
         }
         let Token::Word(class) = &tokens[index + 1].0 else {
@@ -206,7 +206,7 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
         };
         let Some(implements) = (index + 2..tokens.len())
             .take_while(|cursor| tokens[*cursor].0 != Token::Symbol('{'))
-            .find(|cursor| tokens[*cursor].0 == Token::Word("implements".into()))
+            .find(|cursor| tokens[*cursor].0.is_word("implements"))
         else {
             continue;
         };
@@ -281,7 +281,7 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
             template_tokens.drain(2..header_end - index);
             templates.push(GenericTemplate {
                 name: name.clone(),
-                class: tokens[index].0 == Token::Word("class".into()),
+                class: tokens[index].0.is_word("class"),
                 parameters,
                 tokens: template_tokens,
                 start: index,
@@ -406,7 +406,17 @@ impl Parser {
     }
     fn take(&mut self, token: Token) -> bool {
         if self.peek() == &token {
-            self.next();
+            if token != Token::End {
+                self.cursor += 1;
+            }
+            true
+        } else {
+            false
+        }
+    }
+    fn take_word(&mut self, word: &str) -> bool {
+        if self.peek().is_word(word) {
+            self.cursor += 1;
             true
         } else {
             false
@@ -425,7 +435,15 @@ impl Parser {
         self.expect(Token::Symbol(c))
     }
     fn word(&mut self, word: &str) -> Result<(), String> {
-        self.expect(Token::Word(word.into()))
+        if self.take_word(word) {
+            Ok(())
+        } else {
+            Err(self.position().error(format!(
+                "expected {:?}, found {:?}",
+                Token::Word(word.into()),
+                self.peek()
+            )))
+        }
     }
     fn name(&mut self) -> Result<String, String> {
         let position = self.position();
@@ -644,7 +662,7 @@ impl Parser {
             && self
                 .tokens
                 .get(self.cursor + offset + 1)
-                .is_some_and(|(token, _)| token == &Token::Word("as_variable".into()))
+                .is_some_and(|(token, _)| token.is_word("as_variable"))
     }
 
     fn alias_query(&mut self, name: &str, position: Position) -> Result<Option<Expr>, String> {
@@ -1091,13 +1109,9 @@ impl Parser {
                 }
             }
             Token::Word(word) if word == "var" || word == "variable" => {
-                let changeable = if self.take(Token::Word("static".into()))
-                    || self.take(Token::Word("stc".into()))
-                {
+                let changeable = if self.take_word("static") || self.take_word("stc") {
                     false
-                } else if self.take(Token::Word("ch".into()))
-                    || self.take(Token::Word("changeable".into()))
-                {
+                } else if self.take_word("ch") || self.take_word("changeable") {
                     true
                 } else {
                     !self.professional
@@ -1235,7 +1249,7 @@ impl Parser {
                         && self
                             .tokens
                             .get(self.cursor + 1)
-                            .is_some_and(|(token, _)| token == &Token::Word("remove".into()))
+                            .is_some_and(|(token, _)| token.is_word("remove"))
                     {
                         self.next();
                         self.next();
@@ -1577,7 +1591,7 @@ impl Parser {
             "if" => {
                 let condition = self.expression(0)?;
                 let yes = self.block()?;
-                let no = if self.take(Token::Word("else".into())) {
+                let no = if self.take_word("else") {
                     self.block()?
                 } else {
                     Vec::new()
@@ -1608,7 +1622,7 @@ impl Parser {
                 let mut arms = Vec::new();
                 let mut fallback = None;
                 while !self.take(Token::Symbol('}')) {
-                    if self.peek() == &Token::Word("_".into()) {
+                    if self.peek().is_word("_") {
                         let fallback_position = self.position();
                         self.next();
                         if fallback.is_some() {
@@ -1992,9 +2006,9 @@ impl Parser {
         let mut fields = Vec::new();
         if !self.take(Token::Symbol(')')) {
             loop {
-                let public = self.take(Token::Word("pub".into()));
+                let public = self.take_word("pub");
                 if !public {
-                    self.take(Token::Word("priv".into()));
+                    self.take_word("priv");
                 }
                 let field_position = self.position();
                 let optional = self.take(Token::Symbol('&'));
@@ -2035,7 +2049,7 @@ impl Parser {
         }
         self.classes.get_mut(&name).unwrap().fields = fields;
         let mut implemented_traits = Vec::new();
-        if self.take(Token::Word("implements".into())) {
+        if self.take_word("implements") {
             loop {
                 let trait_position = self.position();
                 let trait_name = self.name()?;
@@ -2087,11 +2101,11 @@ impl Parser {
                 }
                 effective_decorators.push(decorator);
             }
-            let public = self.take(Token::Word("pub".into()));
+            let public = self.take_word("pub");
             if !public {
-                self.take(Token::Word("priv".into()));
+                self.take_word("priv");
             }
-            if self.peek() != &Token::Word("fun".into()) {
+            if !self.peek().is_word("fun") {
                 return Err(self.position().error("expected a class method"));
             }
             let method_name = match self.tokens.get(self.cursor + 1) {
@@ -2306,7 +2320,7 @@ pub fn parse_modules_with_mode(
                             format!("{}{name}", module_prefix(module))
                         };
                         let public = matches!(kind, ExportKind::TypeAlias | ExportKind::Trait)
-                            || (index > 0 && tokens[index - 1].0 == Token::Word("pub".into()));
+                            || (index > 0 && tokens[index - 1].0.is_word("pub"));
                         if exports
                             .insert((module.clone(), name.clone()), (canonical, kind, public))
                             .is_some()
@@ -2517,7 +2531,7 @@ pub fn parse_modules_with_mode(
                             Some(Token::Symbol(':') | Token::Symbol('[') | Token::Symbol('='))
                         ) || (matches!(previous, Some(Token::Symbol('(')))
                             && index >= 2
-                            && tokens[index - 2].0 == Token::Word("as".into()))
+                            && tokens[index - 2].0.is_word("as"))
                     }
                     ExportKind::Trait => {
                         matches!(previous, Some(Token::Word(word)) if word == "implements")
@@ -2529,7 +2543,7 @@ pub fn parse_modules_with_mode(
                                     .take_while(|(token, _)| {
                                         !matches!(token, Token::Symbol('{') | Token::Symbol(';'))
                                     })
-                                    .any(|(token, _)| token == &Token::Word("implements".into())))
+                                    .any(|(token, _)| token.is_word("implements")))
                     }
                 };
                 if declaration || reference {
@@ -2587,7 +2601,7 @@ fn parse_tokens(tokens: Vec<(Token, Position)>, professional: bool) -> Result<Pr
                 position.error("decorator exclusion is valid only on methods of a decorated class")
             );
         }
-        if parser.peek() == &Token::Word("trait".into()) {
+        if parser.peek().is_word("trait") {
             if !decorators.is_empty() {
                 return Err(position.error("traits cannot be decorated"));
             }
@@ -2606,7 +2620,7 @@ fn parse_tokens(tokens: Vec<(Token, Position)>, professional: bool) -> Result<Pr
                 );
             }
         }
-        if parser.peek() == &Token::Word("define".into()) {
+        if parser.peek().is_word("define") {
             if !decorators.is_empty() {
                 return Err(position.error("type aliases cannot be decorated"));
             }
@@ -2616,7 +2630,7 @@ fn parse_tokens(tokens: Vec<(Token, Position)>, professional: bool) -> Result<Pr
             }
             continue;
         }
-        if parser.peek() == &Token::Word("enum".into()) {
+        if parser.peek().is_word("enum") {
             if !decorators.is_empty() {
                 return Err(position.error("enums cannot be decorated"));
             }
@@ -2629,7 +2643,7 @@ fn parse_tokens(tokens: Vec<(Token, Position)>, professional: bool) -> Result<Pr
             }
             continue;
         }
-        if parser.peek() == &Token::Word("class".into()) {
+        if parser.peek().is_word("class") {
             if let Some((Token::Word(class_name), _)) = parser.tokens.get(parser.cursor + 1)
                 && signatures.contains_key(class_name)
             {

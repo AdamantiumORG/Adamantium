@@ -1,0 +1,174 @@
+{
+  "components_before": {
+    "exit": 0,
+    "output": "case,median_us,min_us,max_us\nlex_mixed,198.727,196.678,211.986\nlex_long_string,70.620,68.361,72.558\nlex_recovery,75.757,75.142,76.664\nfrontend_diagnostics,269.082,268.526,272.522\ndisplay_list_4096,128.691,128.475,129.020\n",
+    "error": ""
+  },
+  "components_after": {
+    "exit": 0,
+    "output": "case,median_us,min_us,max_us\nlex_mixed,181.355,181.248,186.159\nlex_long_string,37.902,33.829,44.414\nlex_recovery,75.696,73.594,83.202\nfrontend_diagnostics,259.468,258.016,264.360\ndisplay_list_4096,67.790,67.645,68.563\n",
+    "error": ""
+  },
+  "generated_500_variables_before": {
+    "exit": 0,
+    "output": "median_us,min_us,max_us\n935.072,921.573,937.180\n",
+    "error": ""
+  },
+  "generated_500_variables_after": {
+    "exit": 0,
+    "output": "median_us,min_us,max_us\n864.464,860.623,868.265\n",
+    "error": ""
+  },
+  "optimization_before": {
+    "exit": 0,
+    "output": "median_us,min_us,max_us\n9.899,9.657,10.557\n",
+    "error": ""
+  },
+  "optimization_after": {
+    "exit": 0,
+    "output": "median_us,min_us,max_us\n8.526,8.498,8.716\n",
+    "error": ""
+  },
+  "traits_before": {
+    "exit": 0,
+    "output": "median_us,min_us,max_us\n11.380,11.252,11.605\n",
+    "error": ""
+  },
+  "traits_after": {
+    "exit": 0,
+    "output": "median_us,min_us,max_us\n10.273,10.195,11.157\n",
+    "error": ""
+  },
+  "lists_before": {
+    "exit": 0,
+    "output": "median_us,min_us,max_us\n5.645,5.501,6.108\n",
+    "error": ""
+  },
+  "lists_after": {
+    "exit": 0,
+    "output": "median_us,min_us,max_us\n5.097,4.870,5.710\n",
+    "error": ""
+  },
+  "file_memory": {
+    "before": {
+      "peak_rss_kib": [
+        67640,
+        67664,
+        67776,
+        67720,
+        67664,
+        67660,
+        67776
+      ],
+      "median_peak_rss_kib": 67664
+    },
+    "after": {
+      "peak_rss_kib": [
+        2556,
+        2468,
+        2544,
+        2560,
+        2444,
+        2516,
+        2292
+      ],
+      "median_peak_rss_kib": 2516
+    }
+  },
+  "files_null": [
+    {
+      "command": "/tmp/adamantium-files-before read /tmp/adamantium-perf-file",
+      "runs": 15,
+      "mean_seconds": 0.029811263733333336,
+      "stddev_seconds": 0.002029862779031715,
+      "samples_seconds": [
+        0.031542492000000005,
+        0.028364876,
+        0.028660056000000003,
+        0.029422244,
+        0.027639268,
+        0.028229639,
+        0.027111906,
+        0.03170512,
+        0.031527793000000005,
+        0.032181806,
+        0.034455835000000004,
+        0.028768583,
+        0.029745067000000004,
+        0.029191937,
+        0.028622334000000003
+      ]
+    },
+    {
+      "command": "adamantium-files/target/release/adamantium-files read /tmp/adamantium-perf-file",
+      "runs": 15,
+      "mean_seconds": 0.0019118792666666668,
+      "stddev_seconds": 0.000199893495180904,
+      "samples_seconds": [
+        0.0020984460000000003,
+        0.002092184,
+        0.001606751,
+        0.0015914920000000001,
+        0.002056235,
+        0.001991633,
+        0.001966245,
+        0.00204252,
+        0.001608164,
+        0.002008806,
+        0.002167637,
+        0.0016941970000000002,
+        0.002037761,
+        0.001938802,
+        0.0017773160000000001
+      ]
+    }
+  ],
+  "files_pipe": [
+    {
+      "command": "/tmp/adamantium-files-before read /tmp/adamantium-perf-file",
+      "runs": 15,
+      "mean_seconds": 0.05304413113333334,
+      "stddev_seconds": 0.004405167887526857,
+      "samples_seconds": [
+        0.049875202,
+        0.053497442000000006,
+        0.049399328000000006,
+        0.05827174,
+        0.064007565,
+        0.05713937,
+        0.048858351,
+        0.053396610000000004,
+        0.049222272000000004,
+        0.056309233,
+        0.053973086,
+        0.050086343000000005,
+        0.052460192,
+        0.051456115000000004,
+        0.047709118
+      ]
+    },
+    {
+      "command": "adamantium-files/target/release/adamantium-files read /tmp/adamantium-perf-file",
+      "runs": 15,
+      "mean_seconds": 0.0177214634,
+      "stddev_seconds": 0.001515522132179477,
+      "samples_seconds": [
+        0.01794254,
+        0.016214338000000002,
+        0.01641602,
+        0.016970584,
+        0.016213866,
+        0.022050633,
+        0.017239084000000002,
+        0.016151538,
+        0.018729926,
+        0.018216731,
+        0.017213235,
+        0.017077207,
+        0.018726849,
+        0.018620157000000002,
+        0.018039243
+      ]
+    }
+  ]
+}

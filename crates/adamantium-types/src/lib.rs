@@ -457,31 +457,51 @@ fn float_convert<F: Float + FloatConvert<T>, T: Float>(value: Value) -> Result<V
     Ok(Value::from_bits(result.value.to_bits()))
 }
 pub fn display(value: Value, ty: Type) -> Result<String, String> {
+    // Keep the specialized scalar conversions; formatting through `Write` is
+    // useful for a shared list buffer but slower for a standalone number.
     if ty.integer() {
         return Ok(value.integer(ty).to_string());
     }
-    Ok(match ty {
-        Type::F32 => f32::from_bits(value.lo as u32).to_string(),
-        Type::F64 => f64::from_bits(value.lo).to_string(),
-        Type::F128 => Quad::from_bits(value.bits()).to_string(),
+    match ty {
+        Type::F32 => return Ok(f32::from_bits(value.lo as u32).to_string()),
+        Type::F64 => return Ok(f64::from_bits(value.lo).to_string()),
+        Type::F128 => return Ok(Quad::from_bits(value.bits()).to_string()),
+        _ => {}
+    }
+    let mut output = String::new();
+    display_into(value, ty, &mut output)?;
+    Ok(output)
+}
+
+fn display_into(value: Value, ty: Type, output: &mut String) -> Result<(), String> {
+    use std::fmt::Write;
+
+    if ty.integer() {
+        write!(output, "{}", value.integer(ty)).unwrap();
+        return Ok(());
+    }
+    match ty {
+        Type::F32 => write!(output, "{}", f32::from_bits(value.lo as u32)).unwrap(),
+        Type::F64 => write!(output, "{}", f64::from_bits(value.lo)).unwrap(),
+        Type::F128 => write!(output, "{}", Quad::from_bits(value.bits())).unwrap(),
         Type::String => {
             if value.lo == 0 && value.hi == 0 {
-                return Ok(String::new());
+                return Ok(());
             }
-            if value.lo == 0 && value.hi != 0 {
+            if value.lo == 0 {
                 return Err("invalid string pointer".into());
             }
             let bytes =
                 unsafe { std::slice::from_raw_parts(value.lo as *const u8, value.hi as usize) };
-            String::from_utf8_lossy(bytes).into_owned()
+            output.push_str(&String::from_utf8_lossy(bytes));
         }
-        Type::Bool => if value.lo == 0 { "false" } else { "true" }.into(),
-        Type::None => "None".into(),
-        Type::Enum(_) => value.lo.to_string(),
-        Type::Class(_) => "<object>".into(),
+        Type::Bool => output.push_str(if value.lo == 0 { "false" } else { "true" }),
+        Type::None => output.push_str("None"),
+        Type::Enum(_) => write!(output, "{}", value.lo).unwrap(),
+        Type::Class(_) => output.push_str("<object>"),
         Type::List(inner) => {
             if value.lo == 0 && value.hi == 0 {
-                "[]".into()
+                output.push_str("[]");
             } else {
                 if value.lo == 0 {
                     return Err("invalid List pointer".into());
@@ -490,16 +510,19 @@ pub fn display(value: Value, ty: Type) -> Result<String, String> {
                 let values = unsafe {
                     std::slice::from_raw_parts(value.lo as *const Value, value.hi as usize)
                 };
-                let items = values
-                    .iter()
-                    .map(|value| display(*value, inner))
-                    .collect::<Result<Vec<_>, _>>()?;
-                format!("[{}]", items.join(", "))
+                output.push('[');
+                for (index, value) in values.iter().enumerate() {
+                    if index != 0 {
+                        output.push_str(", ");
+                    }
+                    display_into(*value, inner, output)?;
+                }
+                output.push(']');
             }
         }
         Type::Optional(inner) => {
             if value.hi == 0 {
-                "None".into()
+                output.push_str("None");
             } else {
                 let inner = Type::from_id(inner).ok_or("invalid optional type")?;
                 let value = if value.hi == 2 {
@@ -513,12 +536,13 @@ pub fn display(value: Value, ty: Type) -> Result<String, String> {
                         hi: 0,
                     }
                 };
-                return display(value, inner);
+                display_into(value, inner, output)?;
             }
         }
-        Type::Offset(_) => "<offset>".into(),
+        Type::Offset(_) => output.push_str("<offset>"),
         _ => unreachable!("integer values are handled before the type match"),
-    })
+    }
+    Ok(())
 }
 
 #[cfg(test)]

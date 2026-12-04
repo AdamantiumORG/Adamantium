@@ -6,14 +6,11 @@ license-file = "../../LICENSE.md"
 
 [dependencies]
 adamantium-lexer = { path = "../adamantium-lexer" }
-adamantium-hir = { path = "../adamantium-hir" }
-adamantium-mir = { path = "../adamantium-mir" }
 adamantium-lowering = { path = "../adamantium-lowering" }
 adamantium-parser = { path = "../adamantium-parser" }
 adamantium-semantics = { path = "../adamantium-semantics" }
 adamantium-diagnostics = { path = "../adamantium-diagnostics" }
 adamantium-types = { path = "../adamantium-types" }
-adamantium-ir = { path = "../adamantium-ir" }
 adamantium-codegen = { path = "../adamantium-codegen" }
 adamantium-nasm = { path = "../adamantium-nasm" }
 adamantium-linker = { path = "../adamantium-linker" }

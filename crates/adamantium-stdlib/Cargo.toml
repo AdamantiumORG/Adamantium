@@ -5,6 +5,5 @@ edition.workspace = true
 license-file = "../../LICENSE.md"
 
 [dependencies]
-serde.workspace = true
 serde_json.workspace = true
 

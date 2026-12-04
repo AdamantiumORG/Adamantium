@@ -23,7 +23,6 @@ dependencies = [
  "adamantium-testing",
  "adamantium-types",
  "adamantium-wasm",
- "rustc_apfloat",
  "toml",
  "wat",
 ]
@@ -33,7 +32,6 @@ name = "adamantium-codegen"
 version = "0.1.0"
 dependencies = [
  "adamantium-ir",
- "adamantium-types",
 ]
 
 [[package]]
@@ -42,12 +40,9 @@ version = "0.1.0"
 dependencies = [
  "adamantium-codegen",
  "adamantium-diagnostics",
- "adamantium-hir",
- "adamantium-ir",
  "adamantium-lexer",
  "adamantium-linker",
  "adamantium-lowering",
- "adamantium-mir",
  "adamantium-nasm",
  "adamantium-packages",
  "adamantium-parser",
@@ -163,7 +158,6 @@ version = "0.1.0"
 dependencies = [
  "adamantium-types",
  "adamantium-wasm",
- "rustc_apfloat",
  "wasmi",
  "wasmi_wasi",
  "wat",
@@ -184,7 +178,6 @@ dependencies = [
 name = "adamantium-stdlib"
 version = "0.1.0"
 dependencies = [
- "serde",
  "serde_json",
 ]
 

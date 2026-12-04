@@ -9,6 +9,19 @@ fn token_text<'src>(source: &'src str, token: &Token) -> &'src str {
 type ErrorMatcher = fn(&LexError) -> bool;
 
 #[test]
+fn scans_long_utf8_string_chunks_around_escapes() {
+    let text = "hello 世界 ".repeat(4096);
+    let source = format!("\"{text}\\n\\\"{text}\\\\\" tail");
+    let tokens = lex(&source).unwrap();
+    assert_eq!(
+        tokens[0].kind,
+        TokenKind::StringLiteral(format!("{text}\n\"{text}\\"))
+    );
+    assert_eq!(token_text(&source, &tokens[0]), &source[..source.len() - 5]);
+    assert_eq!(token_text(&source, &tokens[1]), "tail");
+}
+
+#[test]
 fn classifies_all_keywords_in_one_contract() {
     let cases = [
         ("true", TokenKind::BoolLiteral(true)),

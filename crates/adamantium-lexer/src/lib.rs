@@ -396,10 +396,12 @@ impl<'src> Lexer<'src> {
     fn word(&mut self) -> TokenKind {
         let start = self.position;
         while self
-            .peek()
-            .is_some_and(|value| value.is_ascii_alphanumeric() || value == '_')
+            .source
+            .as_bytes()
+            .get(self.position)
+            .is_some_and(|value| value.is_ascii_alphanumeric() || *value == b'_')
         {
-            self.advance();
+            self.position += 1;
         }
         let text = &self.source[start..self.position];
         keyword_kind(text).unwrap_or(TokenKind::Identifier)
@@ -487,6 +489,15 @@ impl<'src> Lexer<'src> {
     fn string(&mut self, span: Span) -> Result<String, LexError> {
         let mut value = String::new();
         loop {
+            // Delimiters are ASCII, so both ends of this slice are UTF-8 boundaries.
+            // Copy ordinary text in one chunk instead of decoding and pushing each char.
+            let start = self.position;
+            let length = self.source.as_bytes()[start..]
+                .iter()
+                .position(|byte| matches!(byte, b'"' | b'\\' | b'\n' | b'\r'))
+                .unwrap_or(self.source.len() - start);
+            self.position += length;
+            value.push_str(&self.source[start..self.position]);
             let character_span = self.span();
             match self.advance() {
                 Some('"') => return Ok(value),
