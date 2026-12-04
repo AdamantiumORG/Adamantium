@@ -338,7 +338,7 @@ fn native_main_command_line_arguments() {
         .args(["--text", "present", "--unknown", "value"])
         .output()
         .unwrap();
-    assert_eq!(missing.status.code(), Some(0));
+    assert_eq!(missing.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&missing.stderr);
     assert!(stderr.contains("missing required argument '--number'"));
     assert!(stderr.contains("unknown argument '--unknown'"));

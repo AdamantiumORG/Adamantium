@@ -65,7 +65,7 @@ impl Generator {
                     } else {
                         self.emit("    xor ecx, ecx");
                     }
-                    self.emit("    call ExitProcess");
+                    self.emit("    call ad_exit");
                 }
                 Instruction::SetField(object, index, value, hook) => {
                     self.set_class_field(object, *index, value, hook.as_deref());
@@ -113,6 +113,12 @@ impl Generator {
                 }
                 Instruction::Return => self.emit(format!("    jmp ad_return_{}", function.name)),
             }
+            let count = self.max_slot - mark;
+            if count != 0 {
+                let clear = self.label("clear_temps");
+                self.emit(format!("    lea rax, {}\n    mov r11, {count}\n{clear}:\n    mov qword [rax], 0\n    mov qword [rax + 8], 0\n    sub rax, 16\n    dec r11\n    jnz {clear}", memory(mark, 0)));
+            }
+            self.emit("    call ad_gc_collect");
             self.next_slot = mark;
         }
     }

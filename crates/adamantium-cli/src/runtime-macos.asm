@@ -2,7 +2,7 @@
 bits 64
 default rel
 global _main
-extern _exit
+extern _ad_exit
 extern _ad_evaluate
 extern _ad_print
 extern _ad_message
@@ -17,23 +17,26 @@ extern _ad_has_error
 extern _ad_is_trying
 extern _ad_package_call
 
+extern _ad_gc_enter
+extern _ad_gc_leave
+extern _ad_gc_collect
+
 section .text
 _main:
     sub rsp, 8
     mov rcx, rdi
     mov rdx, rsi
     call ad_cli_main
-    xor eax, eax
-    add rsp, 8
-    ret
+    xor edi, edi
+    call _ad_exit
 
 ad_exit_error:
     mov edi, eax
-    call _exit
+    call _ad_exit
 
 ad_linux_exit:
     mov edi, ecx
-    call _exit
+    jmp _ad_exit
 
 ad_linux_evaluate:
     mov rdi, rcx
@@ -133,3 +136,14 @@ ad_linux_package_call:
     call _ad_package_call
     add rsp, 8
     ret
+
+ad_linux_gc_enter:
+    mov rdi, rcx
+    mov rsi, rdx
+    jmp _ad_gc_enter
+
+ad_linux_gc_leave:
+    jmp _ad_gc_leave
+
+ad_linux_gc_collect:
+    jmp _ad_gc_collect

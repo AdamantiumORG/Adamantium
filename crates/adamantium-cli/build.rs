@@ -6,6 +6,7 @@ use std::{
 
 fn main() {
     println!("cargo:rerun-if-changed=../adamantium-runtime/src");
+    println!("cargo:rerun-if-changed=../adamantium-types/src");
     println!("cargo:rerun-if-changed=../adamantium-runtime/Cargo.toml");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();

@@ -647,3 +647,18 @@ fn lexes_decorator_markers_as_punctuation() {
     assert_eq!(tokens[4].kind, TokenKind::Hash);
     assert_eq!(tokens[6].kind, TokenKind::Bang);
 }
+
+#[test]
+fn unexpected_unicode_characters_are_consumed_without_skipping_valid_input() {
+    let output = lex_recovering("@🦀~123");
+    assert_eq!(output.errors.len(), 3);
+    assert_eq!(output.tokens.len(), 2);
+    assert_eq!(output.tokens[0].span.start, 6);
+    assert_eq!(output.tokens[0].span.end, 9);
+    assert_eq!(output.tokens[1].kind, TokenKind::Eof);
+    for (error, character) in output.errors.iter().zip(['@', '🦀', '~']) {
+        assert!(
+            matches!(error, LexError::UnexpectedCharacter { character: actual, .. } if *actual == character)
+        );
+    }
+}

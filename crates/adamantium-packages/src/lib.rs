@@ -200,10 +200,21 @@ pub fn resolve(
         requirement: &Requirement,
         manifests: &BTreeMap<String, Manifest>,
         visiting: &mut Vec<String>,
-        complete: &mut BTreeSet<String>,
+        complete: &mut BTreeMap<String, Requirement>,
+        names: &mut BTreeMap<String, String>,
         output: &mut Vec<LockedPackage>,
     ) -> Result<(), String> {
-        if complete.contains(&requirement.source) {
+        if let Some(previous) = complete.get(&requirement.source) {
+            if previous != requirement {
+                return Err(format!(
+                    "dependency conflict for '{}': requested {} from {}, previously {} from {}",
+                    requirement.name,
+                    requirement.version,
+                    requirement.source,
+                    previous.version,
+                    previous.source
+                ));
+            }
             return Ok(());
         }
         if let Some(position) = visiting.iter().position(|item| item == &requirement.source) {
@@ -222,12 +233,21 @@ pub fn resolve(
                 requirement.name, requirement.version, manifest.package.version
             ));
         }
+        if let Some(previous_source) = names.get(&manifest.package.name)
+            && previous_source != &requirement.source
+        {
+            return Err(format!(
+                "dependency conflict for '{}': sources {} and {}",
+                manifest.package.name, previous_source, requirement.source
+            ));
+        }
+        names.insert(manifest.package.name.clone(), requirement.source.clone());
         visiting.push(requirement.source.clone());
         let mut dependencies = Vec::new();
         for (source, version) in &manifest.dependencies {
             let dependency = Requirement::new(source, version)?;
             dependencies.push(dependency.source.clone());
-            visit(&dependency, manifests, visiting, complete, output)?;
+            visit(&dependency, manifests, visiting, complete, names, output)?;
         }
         visiting.pop();
         dependencies.sort();
@@ -237,16 +257,24 @@ pub fn resolve(
             version: requirement.version.to_string(),
             dependencies,
         });
-        complete.insert(requirement.source.clone());
+        complete.insert(requirement.source.clone(), requirement.clone());
         Ok(())
     }
 
     let mut roots = roots.to_vec();
     roots.sort_by(|left, right| left.source.cmp(&right.source));
     let mut output = Vec::new();
-    let mut complete = BTreeSet::new();
+    let mut complete = BTreeMap::new();
+    let mut names = BTreeMap::new();
     for root in &roots {
-        visit(root, manifests, &mut Vec::new(), &mut complete, &mut output)?;
+        visit(
+            root,
+            manifests,
+            &mut Vec::new(),
+            &mut complete,
+            &mut names,
+            &mut output,
+        )?;
     }
     Ok(Lockfile { packages: output })
 }

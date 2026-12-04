@@ -28,7 +28,7 @@ impl Generator {
         let start = self.label("condition");
         let end = self.label("loop_end");
         self.loop_stack.push((start.clone(), end.clone()));
-        self.emit(format!("{start}:"));
+        self.emit(format!("{start}:\n    call ad_gc_collect"));
         self.expression(condition);
         let jump = if until { "jnz" } else { "jz" };
         self.emit(format!("    test rax, rax\n    {jump} {end}"));
@@ -41,7 +41,7 @@ impl Generator {
         let start = self.label("loop");
         let end = self.label("loop_end");
         self.loop_stack.push((start.clone(), end.clone()));
-        self.emit(format!("{start}:"));
+        self.emit(format!("{start}:\n    call ad_gc_collect"));
         self.instructions(body, function);
         self.emit(format!("    jmp {start}\n{end}:"));
         self.loop_stack.pop();
@@ -63,7 +63,7 @@ impl Generator {
         let increment = self.label("for_increment");
         let end = self.label("loop_end");
         self.loop_stack.push((increment.clone(), end.clone()));
-        self.emit(format!("{condition}:"));
+        self.emit(format!("{condition}:\n    call ad_gc_collect"));
         self.evaluate(9, start_value.ty, start_value.ty, &[slot, end_slot]);
         self.emit(format!("    test rax, rax\n    jz {end}"));
         self.instructions(body, function);
@@ -94,7 +94,7 @@ impl Generator {
         let increment = self.label("for_each_increment");
         let end = self.label("loop_end");
         self.loop_stack.push((increment.clone(), end.clone()));
-        self.emit(format!("{condition}:"));
+        self.emit(format!("{condition}:\n    call ad_gc_collect"));
         self.load(index);
         self.emit(format!("    cmp rax, {}\n    jae {end}", memory(list, 8)));
         self.load(list);

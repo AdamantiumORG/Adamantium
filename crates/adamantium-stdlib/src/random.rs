@@ -19,7 +19,12 @@ pub fn seed(value: u64) {
 pub fn next_u64() -> u64 {
     let mut current = STATE.load(Ordering::Relaxed);
     if current == 0 {
-        current = initial_seed();
+        // Publish the seed only if no caller (including seed()) won the race.
+        let seed = initial_seed().max(1);
+        current = match STATE.compare_exchange(0, seed, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => seed,
+            Err(observed) => observed,
+        };
     }
     loop {
         let mut next = current;
@@ -52,5 +57,9 @@ mod tests {
             assert!((5..9).contains(&range(5, 9).unwrap()));
         }
         assert_eq!(range(1, 1), None);
+        seed(1);
+        let first = next_u64();
+        seed(0);
+        assert_eq!(next_u64(), first);
     }
 }

@@ -229,6 +229,18 @@ where
         } else {
             code.join(format!("{module}.ad"))
         };
+        let path = path.canonicalize().map_err(|error| {
+            format!(
+                "could not load module '{}': {}: {error}",
+                if module.is_empty() { "main" } else { module },
+                path.display()
+            )
+        })?;
+        if !path.starts_with(code) {
+            return Err(format!(
+                "module '{module}' resolves outside the code directory"
+            ));
+        }
         let source = fs::read_to_string(&path).map_err(|e| {
             format!(
                 "could not load module '{}': {}: {e}",
@@ -245,10 +257,16 @@ where
         result.push((module.to_owned(), source));
         Ok(())
     }
+    let code = code.canonicalize().map_err(|error| {
+        format!(
+            "could not resolve code directory '{}': {error}",
+            code.display()
+        )
+    })?;
     let mut result = Vec::new();
     visit(
         "",
-        code,
+        &code,
         &dependencies,
         &mut Vec::new(),
         &mut HashSet::new(),
@@ -280,6 +298,53 @@ mod tests {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ))
     }
+    #[test]
+    fn rejects_missing_and_invalid_module_paths() {
+        let root = temp();
+        assert!(load_modules(&root, |_| Ok(vec![])).is_err());
+        fs::create_dir_all(&root).unwrap();
+        assert!(load_modules(&root, |_| Ok(vec![])).is_err());
+        fs::write(root.join("main.ad"), "main").unwrap();
+        for path in [
+            "../secret",
+            "/secret",
+            "a/../secret",
+            "a//b",
+            "a\\b",
+            "missing",
+        ] {
+            assert!(
+                load_modules(&root, |_| Ok(vec![path.into()])).is_err(),
+                "{path}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_modules_resolving_outside_code_directory() {
+        use std::os::unix::fs::symlink;
+        let root = temp();
+        let code = root.join("code");
+        fs::create_dir_all(&code).unwrap();
+        fs::write(root.join("secret.ad"), "secret").unwrap();
+        symlink(root.join("secret.ad"), code.join("main.ad")).unwrap();
+        assert!(load_modules(&code, |_| Ok(vec![])).is_err());
+        fs::remove_file(code.join("main.ad")).unwrap();
+        fs::write(code.join("main.ad"), "main").unwrap();
+        symlink(&root, code.join("outside")).unwrap();
+        assert!(
+            load_modules(&code, |s| Ok(if s == "main" {
+                vec!["outside/secret".into()]
+            } else {
+                vec![]
+            }))
+            .is_err()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn creates_and_reads_project() {
         let root = temp().join("Example");

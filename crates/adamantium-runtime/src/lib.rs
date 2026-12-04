@@ -97,16 +97,7 @@ pub unsafe extern "C" fn ad_try_end(output: *mut Value) {
         *output = Value::default();
         return;
     };
-    let bytes = error.to_string().into_bytes().into_boxed_slice();
-    let value = Value {
-        lo: bytes.as_ptr() as u64,
-        hi: bytes.len() as u64,
-    };
-    std::mem::forget(bytes);
-    *output = Value {
-        lo: Box::into_raw(Box::new(value)) as u64,
-        hi: 2,
-    };
+    *output = types::optional_string(error.to_string().into_bytes().into_boxed_slice());
 }
 
 #[unsafe(no_mangle)]
@@ -122,7 +113,7 @@ pub extern "C" fn ad_is_trying() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn ad_object_new(field_count: usize) -> *mut Value {
     let fields = vec![Value::default(); field_count].into_boxed_slice();
-    Box::into_raw(fields) as *mut Value
+    types::managed_object(fields)
 }
 
 /// # Safety
@@ -133,7 +124,7 @@ pub unsafe extern "C" fn ad_object_clone(source: *const Value, field_count: usiz
         return std::ptr::null_mut();
     }
     let fields = unsafe { std::slice::from_raw_parts(source, field_count) };
-    Box::into_raw(fields.to_vec().into_boxed_slice()) as *mut Value
+    types::managed_object(fields.to_vec().into_boxed_slice())
 }
 
 #[unsafe(no_mangle)]
@@ -157,7 +148,6 @@ mod list_tests {
         assert!(!list.is_null());
         let values = unsafe { std::slice::from_raw_parts(list, 3) };
         assert_eq!(values, &[Value::default(); 3]);
-        unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(list, 3))) };
     }
 
     #[test]
@@ -173,11 +163,6 @@ mod list_tests {
         assert_eq!(unsafe { (*list).lo }, 10);
         assert_eq!(unsafe { (*copy).lo }, 99);
         assert_eq!(unsafe { (*copy.add(1)).lo }, 20);
-
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(list, 2)));
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(copy, 2)));
-        }
     }
 }
 
@@ -270,12 +255,6 @@ mod string_tests {
         let right = "mantium";
         let joined = unsafe { string_operation(&request(0, value(left), value(right))) }.unwrap();
         assert_eq!(unsafe { string_value(joined) }.unwrap(), "Adamantium");
-        unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                joined.lo as *mut u8,
-                joined.hi as usize,
-            )));
-        }
 
         let less = unsafe { string_operation(&request(9, value("abc"), value("bcd"))) }.unwrap();
         let equal =
@@ -400,9 +379,10 @@ pub unsafe extern "C" fn ad_parse_arguments(
         if !seen[slot] && spec.optional == 0 {
             let name = unsafe { std::slice::from_raw_parts(spec.name, spec.name_len) };
             eprintln!(
-                "Adamantium argument warning: missing required argument '--{}'",
+                "Adamantium argument error: missing required argument '--{}'",
                 String::from_utf8_lossy(name)
             );
+            return 2;
         }
     }
     0
@@ -440,13 +420,7 @@ unsafe fn string_operation(request: &Request) -> Result<Value, String> {
             let mut joined = Vec::with_capacity(left.len() + right.len());
             joined.extend_from_slice(left.as_bytes());
             joined.extend_from_slice(right.as_bytes());
-            let bytes = joined.into_boxed_slice();
-            let value = Value {
-                lo: bytes.as_ptr() as u64,
-                hi: bytes.len() as u64,
-            };
-            std::mem::forget(bytes);
-            Ok(value)
+            Ok(types::managed_string(joined.into_boxed_slice()))
         }
         7..=12 => {
             let right = unsafe { string_value(request.b)? };
@@ -587,13 +561,7 @@ fn package_result(bytes: &[u8], ty: Type) -> Result<Value, String> {
         return Ok(Value::default());
     }
     if ty == Type::String {
-        let bytes = bytes.to_vec().into_boxed_slice();
-        let value = Value {
-            lo: bytes.as_ptr() as u64,
-            hi: bytes.len() as u64,
-        };
-        std::mem::forget(bytes);
-        return Ok(value);
+        return Ok(types::managed_string(bytes.to_vec().into_boxed_slice()));
     }
     let text = std::str::from_utf8(bytes)
         .map_err(|error| format!("package returned non-UTF-8 output: {error}"))?
@@ -851,4 +819,83 @@ mod package_tests {
         let string = package_result(b"text\n", Type::String).unwrap();
         assert_eq!(unsafe { value_text(string) }.unwrap(), "text\n");
     }
+}
+
+#[cfg(test)]
+mod argument_regression_tests {
+    use super::*;
+    use std::ffi::CString;
+
+    #[test]
+    fn missing_required_argument_fails_but_optional_absence_succeeds() {
+        let program = CString::new("program").unwrap();
+        let argv = [program.as_ptr()];
+        let mut spec = ArgumentSpec {
+            name: b"count".as_ptr(),
+            name_len: 5,
+            ty: Type::I32.id(),
+            optional: 0,
+        };
+        let mut output = Value::default();
+        assert_ne!(
+            unsafe { ad_parse_arguments(1, argv.as_ptr(), &spec, 1, &mut output) },
+            0
+        );
+        spec.optional = 1;
+        assert_eq!(
+            unsafe { ad_parse_arguments(1, argv.as_ptr(), &spec, 1, &mut output) },
+            0
+        );
+    }
+}
+
+/// Terminates a generated program after releasing its optional backing storage.
+///
+/// # Safety
+/// All threads must have finished using Adamantium values before calling this.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_exit(code: i32) -> ! {
+    unsafe { types::clear_optional_storage() };
+    std::process::exit(code)
+}
+
+thread_local! {
+    static GC_FRAMES: RefCell<Vec<(*const Value, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// # Safety
+/// The initialized frame must remain readable until the matching ad_gc_leave.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_gc_enter(frame: *const Value, count: usize) {
+    GC_FRAMES.with_borrow_mut(|frames| frames.push((frame, count)));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ad_gc_leave() {
+    GC_FRAMES.with_borrow_mut(|frames| {
+        frames.pop();
+    });
+}
+
+/// # Safety
+/// All live values must be reachable from this thread's registered frames.
+/// Other threads must have no live runtime values or concurrent heap access.
+/// Generated native programs currently execute on a single thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_gc_collect() {
+    if !types::optional_collection_due() {
+        return;
+    }
+    let roots = GC_FRAMES.with_borrow(|frames| {
+        frames
+            .iter()
+            .flat_map(|&(frame, count)| {
+                // SAFETY: registered generated frames are initialized and live.
+                unsafe { std::slice::from_raw_parts(frame, count) }
+                    .iter()
+                    .copied()
+            })
+            .collect::<Vec<_>>()
+    });
+    unsafe { types::collect_optional_storage(&roots) };
 }

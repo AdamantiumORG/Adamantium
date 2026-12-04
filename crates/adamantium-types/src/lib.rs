@@ -85,7 +85,7 @@ impl Type {
     pub fn wide_optional_value(self) -> bool {
         matches!(
             self,
-            Self::String | Self::F128 | Self::Class(_) | Self::List(_)
+            Self::String | Self::F128 | Self::Class(_) | Self::List(_) | Self::Optional(_)
         )
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -406,6 +406,144 @@ pub fn operation(op: u32, ty: Type, a: Value, b: Value, c: Value) -> Result<Valu
         _ => Err(format!("arithmetic is not supported for {ty}")),
     }
 }
+/// Collects unreferenced runtime allocations.
+///
+/// # Safety
+/// All live Value aliases must be reachable from roots, and all other threads
+/// must be stopped while collection runs.
+pub unsafe fn collect_optional_storage(roots: &[Value]) {
+    let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut reachable = std::collections::HashSet::new();
+    let mut pending = roots.iter().map(|value| value.lo).collect::<Vec<_>>();
+    while let Some(pointer) = pending.pop() {
+        if !reachable.insert(pointer) {
+            continue;
+        }
+        if let Some(value) = storage.values.get(&pointer) {
+            // SAFETY: collection requires quiescent users and owns this allocation.
+            pending.push(unsafe { value.as_ref() }.lo);
+        }
+        if let Some((&base, fields)) = storage.objects.range(..=pointer).next_back()
+            && pointer - base < (fields.0.len() * std::mem::size_of::<Value>()) as u64
+            && (base == pointer || reachable.insert(base))
+        {
+            // SAFETY: registered aggregate storage is live and users are quiescent.
+            pending.extend(unsafe { fields.as_ref() }.iter().map(|value| value.lo));
+        }
+        if let Some((&base, bytes)) = storage.strings.range(..=pointer).next_back()
+            && pointer - base <= bytes.0.len() as u64
+        {
+            reachable.insert(base);
+        }
+    }
+    storage
+        .values
+        .retain(|pointer, _| reachable.contains(pointer));
+    storage
+        .strings
+        .retain(|pointer, _| reachable.contains(pointer));
+    storage
+        .objects
+        .retain(|pointer, _| reachable.contains(pointer));
+    storage.allocations = 0;
+}
+
+/// Amortizes tracing over new allocations instead of scanning on every statement.
+pub fn optional_collection_due() -> bool {
+    let storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let live_before_allocations =
+        (storage.values.len() + storage.objects.len() + storage.strings.len())
+            .saturating_sub(storage.allocations);
+    storage.allocations >= 256.max(live_before_allocations)
+}
+
+/// Releases optional payload storage after all values and their aliases are dead.
+///
+/// # Safety
+/// No thread may read or allocate optional values until this function returns,
+/// and no previously boxed optional value may be used afterwards.
+pub unsafe fn clear_optional_storage() {
+    let storage = std::mem::take(&mut *OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(storage);
+}
+
+// Copying a Value does not transfer ownership. Stable backing allocations are
+// traced from registered native frames at statement boundaries.
+#[derive(Default)]
+struct OptionalStorage {
+    allocations: usize,
+    values: HashMap<u64, OwnedAllocation<Value>>,
+    strings: std::collections::BTreeMap<u64, OwnedAllocation<[u8]>>,
+    objects: std::collections::BTreeMap<u64, OwnedAllocation<[Value]>>,
+}
+
+// Keep ownership without retaining a Box's exclusive aliasing guarantees after
+// its pointer has been published to generated code. Rebuild the Box only to free.
+struct OwnedAllocation<T: ?Sized>(std::ptr::NonNull<T>);
+
+impl<T: ?Sized> OwnedAllocation<T> {
+    fn new(value: Box<T>) -> Self {
+        Self(std::ptr::NonNull::new(Box::into_raw(value)).expect("Box pointers are non-null"))
+    }
+
+    unsafe fn as_ref(&self) -> &T {
+        // SAFETY: the owner keeps storage live; callers must prevent mutation.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+// SAFETY: ownership may move between threads for Send payloads. Heap operations
+// are locked; dereferencing during collection additionally requires quiescence.
+unsafe impl<T: ?Sized + Send> Send for OwnedAllocation<T> {}
+
+impl<T: ?Sized> Drop for OwnedAllocation<T> {
+    fn drop(&mut self) {
+        // SAFETY: this is the unique owner of exactly one Box::into_raw result.
+        unsafe { drop(Box::from_raw(self.0.as_ptr())) };
+    }
+}
+
+static OPTIONAL_STORAGE: std::sync::LazyLock<std::sync::Mutex<OptionalStorage>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(OptionalStorage::default()));
+
+fn boxed_optional(value: Value) -> Value {
+    let payload = OwnedAllocation::new(Box::new(value));
+    let pointer = payload.0.as_ptr() as u64;
+    let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+    storage.values.insert(pointer, payload);
+    storage.allocations += 1;
+    Value { lo: pointer, hi: 2 }
+}
+
+/// Owns both the string bytes and its optional payload until collection.
+pub fn optional_string(bytes: Box<[u8]>) -> Value {
+    boxed_optional(managed_string(bytes))
+}
+
+/// Owns string bytes, including backing storage referenced by string slices.
+pub fn managed_string(bytes: Box<[u8]>) -> Value {
+    let length = bytes.len();
+    let bytes = OwnedAllocation::new(bytes);
+    let value = Value {
+        lo: bytes.0.as_ptr() as *mut u8 as u64,
+        hi: length as u64,
+    };
+    let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+    storage.strings.insert(value.lo, bytes);
+    storage.allocations += 1;
+    value
+}
+
+/// Owns aggregate storage so collection can follow optional values in fields.
+pub fn managed_object(fields: Box<[Value]>) -> *mut Value {
+    let fields = OwnedAllocation::new(fields);
+    let pointer = fields.0.as_ptr() as *mut Value;
+    let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+    storage.objects.insert(pointer as u64, fields);
+    storage.allocations += 1;
+    pointer
+}
+
 pub fn convert(value: Value, from: Type, to: Type) -> Result<Value, String> {
     if from == to {
         return Ok(value);
@@ -416,10 +554,7 @@ pub fn convert(value: Value, from: Type, to: Type) -> Result<Value, String> {
         }
         if from.id() == inner {
             if from.wide_optional_value() {
-                return Ok(Value {
-                    lo: Box::into_raw(Box::new(value)) as u64,
-                    hi: 2,
-                });
+                return Ok(boxed_optional(value));
             }
             return Ok(Value {
                 lo: value.lo,

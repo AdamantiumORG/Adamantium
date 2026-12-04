@@ -33,7 +33,7 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
     } else if cfg!(target_os = "macos") {
         include_str!("../runtime-macos.asm")
     } else {
-        include_str!("../runtime.asm")
+        include_str!("../runtime-windows.asm")
     };
     let runtime_length = runtime.len();
     let mut generator = Generator {
@@ -108,7 +108,10 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
     if cfg!(any(target_os = "linux", target_os = "macos")) {
         let mut generated = generator.text.split_off(runtime_length);
         for (windows_name, linux_name) in [
-            ("ExitProcess", "ad_linux_exit"),
+            ("ad_exit", "ad_linux_exit"),
+            ("ad_gc_enter", "ad_linux_gc_enter"),
+            ("ad_gc_leave", "ad_linux_gc_leave"),
+            ("ad_gc_collect", "ad_linux_gc_collect"),
             ("ad_evaluate", "ad_linux_evaluate"),
             ("ad_print", "ad_linux_print"),
             ("ad_message", "ad_linux_message"),

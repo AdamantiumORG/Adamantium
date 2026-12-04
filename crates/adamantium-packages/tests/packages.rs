@@ -230,3 +230,82 @@ fn rejects_path_traversal_and_hostile_checksum_entries() {
         );
     }
 }
+
+#[test]
+fn rejects_conflicting_completed_dependency_versions() {
+    let source = "https://github.com/example/Core";
+    let roots = [
+        Requirement::new(source, "1.0.0").unwrap(),
+        Requirement::new(source, "2.0.0").unwrap(),
+    ];
+    let manifests = BTreeMap::from([(roots[0].source.clone(), manifest("Core", "1.0.0", &[]))]);
+    let error = resolve(&roots, &manifests).unwrap_err();
+    assert!(error.contains("conflict"), "{error}");
+    assert!(
+        error.contains("1.0.0") && error.contains("2.0.0"),
+        "{error}"
+    );
+    assert_eq!(
+        resolve(&[roots[0].clone(), roots[0].clone()], &manifests)
+            .unwrap()
+            .packages
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn rejects_transitive_dependency_conflicts_and_source_collisions() {
+    let app = "https://github.com/example/App";
+    let plugin = "https://github.com/example/Plugin";
+    let core = "https://github.com/example/Core";
+    let roots = [
+        Requirement::new(app, "1.0.0").unwrap(),
+        Requirement::new(plugin, "1.0.0").unwrap(),
+    ];
+    let manifests = BTreeMap::from([
+        (app.into(), manifest("App", "1.0.0", &[(core, "1.0.0")])),
+        (
+            plugin.into(),
+            manifest("Plugin", "1.0.0", &[(core, "2.0.0")]),
+        ),
+        (core.into(), manifest("Core", "1.0.0", &[])),
+    ]);
+    assert!(
+        resolve(&roots, &manifests)
+            .unwrap_err()
+            .contains("conflict")
+    );
+    let other = "https://github.com/other/Core";
+    let roots = [
+        Requirement::new(core, "1.0.0").unwrap(),
+        Requirement::new(other, "1.0.0").unwrap(),
+    ];
+    let manifests = BTreeMap::from([
+        (core.into(), manifest("Core", "1.0.0", &[])),
+        (other.into(), manifest("Core", "1.0.0", &[])),
+    ]);
+    assert!(
+        resolve(&roots, &manifests)
+            .unwrap_err()
+            .contains("conflict")
+    );
+}
+
+#[test]
+fn rejects_manifest_name_collisions_with_ancestors_and_different_repository_names() {
+    let app = "https://github.com/example/App";
+    let library = "https://github.com/other/Library";
+    let manifests = BTreeMap::from([
+        (
+            app.into(),
+            manifest("Shared", "1.0.0", &[(library, "1.0.0")]),
+        ),
+        (library.into(), manifest("Shared", "1.0.0", &[])),
+    ]);
+    let error = resolve(&[Requirement::new(app, "1.0.0").unwrap()], &manifests).unwrap_err();
+    assert!(
+        error.contains("conflict") && error.contains("Shared"),
+        "{error}"
+    );
+}

@@ -63,3 +63,23 @@ fn display_preserves_validation_errors() {
         "invalid boxed optional value"
     );
 }
+
+#[test]
+fn nested_optionals_preserve_absent_and_zero_inner_values() {
+    use adamantium_types::{Type, Value, convert, display};
+    let inner = Type::Optional(Type::I32.id());
+    let outer = Type::Optional(inner.id());
+    let absent = convert(Value::default(), Type::None, outer).unwrap();
+    let inner_none = convert(Value::default(), inner, outer).unwrap();
+    let inner_zero = convert(
+        convert(Value::default(), Type::I32, inner).unwrap(),
+        inner,
+        outer,
+    )
+    .unwrap();
+    assert_eq!(absent.hi, 0);
+    assert_ne!(inner_none.hi, 0);
+    assert_ne!(inner_none, inner_zero);
+    assert_eq!(display(inner_zero, outer).unwrap(), "0");
+    assert_eq!(display(inner_none, outer).unwrap(), "None");
+}

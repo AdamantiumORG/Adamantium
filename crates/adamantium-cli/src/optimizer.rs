@@ -63,7 +63,7 @@ fn inline_small_functions(program: &mut Program, entry: &str) {
             let body = function
                 .instructions
                 .iter()
-                .filter(|instruction| !matches!(instruction, Instruction::Return))
+                .take_while(|instruction| !matches!(instruction, Instruction::Return))
                 .cloned()
                 .collect::<Vec<_>>();
             (body.len() <= 4 && body.iter().all(inline_safe_statement))
@@ -94,7 +94,12 @@ fn inline_small_functions(program: &mut Program, entry: &str) {
 
 fn inline_safe_statement(statement: &Instruction) -> bool {
     match statement {
-        Instruction::Noop | Instruction::Print(_, _) | Instruction::Message(_, _, _) => true,
+        Instruction::Noop => true,
+        Instruction::Print(expression, _) | Instruction::Message(expression, _, _) => {
+            let mut used = HashSet::new();
+            collect_used_expression(expression, &mut used);
+            pure(expression) && used.is_empty()
+        }
         Instruction::Return => true,
         Instruction::Assign(..)
         | Instruction::Disconnect(..)
@@ -262,7 +267,7 @@ fn optimize_statement(statement: &mut Instruction, constants: &mut HashMap<usize
     }
 }
 
-fn optimize_expression(expression: &mut Expression, constants: &HashMap<usize, (Type, Value)>) {
+fn optimize_expression(expression: &mut Expression, constants: &mut HashMap<usize, (Type, Value)>) {
     if let Kind::Variable(slot) = expression.kind
         && let Some((ty, value)) = constants.get(&slot)
         && *ty == expression.ty
@@ -285,12 +290,24 @@ fn optimize_expression(expression: &mut Expression, constants: &HashMap<usize, (
             optimize_expression(left, constants);
             optimize_expression(right, constants);
         }
-        Kind::Call(_, args) | Kind::Construct(_, args, _) | Kind::List(args) => {
+        Kind::Call(_, args) | Kind::Construct(_, args, _) => {
+            for arg in args.iter() {
+                invalidate_offset_argument(arg, constants);
+            }
+            for arg in args {
+                optimize_expression(arg, constants);
+            }
+        }
+        Kind::List(args) => {
             for arg in args {
                 optimize_expression(arg, constants);
             }
         }
         Kind::MethodCall(_, object, args) => {
+            invalidate_offset_argument(object, constants);
+            for arg in args.iter() {
+                invalidate_offset_argument(arg, constants);
+            }
             optimize_expression(object, constants);
             for arg in args {
                 optimize_expression(arg, constants);
@@ -299,10 +316,26 @@ fn optimize_expression(expression: &mut Expression, constants: &HashMap<usize, (
         Kind::Try(body) => {
             let mut inner = constants.clone();
             optimize_block(body, &mut inner);
+            constants.clear();
         }
         Kind::Constant(_) | Kind::String(_) | Kind::Variable(_) | Kind::Address(_) => {}
     }
     fold(expression);
+}
+
+// Direct addresses identify the affected local. An indirect offset may alias
+// any local, so no local constant is safe across that call.
+fn invalidate_offset_argument(
+    expression: &Expression,
+    constants: &mut HashMap<usize, (Type, Value)>,
+) {
+    if matches!(expression.ty, Type::Offset(_)) {
+        if let Kind::Address(slot) = expression.kind {
+            constants.remove(&slot);
+        } else {
+            constants.clear();
+        }
+    }
 }
 
 fn fold(expression: &mut Expression) {
@@ -684,6 +717,158 @@ mod tests {
     }
 
     #[test]
+    fn inlining_discards_only_instructions_after_the_first_return() {
+        let mut program = Program {
+            functions: vec![
+                function(
+                    "main",
+                    vec![
+                        Instruction::Call(Expression {
+                            ty: Type::None,
+                            kind: Kind::Call("helper".into(), vec![]),
+                        }),
+                        Instruction::Print(value(3), true),
+                    ],
+                ),
+                function(
+                    "helper",
+                    vec![
+                        Instruction::Print(value(1), true),
+                        Instruction::Return,
+                        Instruction::Print(value(2), true),
+                    ],
+                ),
+            ],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: HashMap::new(),
+        };
+        program = optimize(program, "main", Level::O2);
+        let prints = program.functions[0]
+            .instructions
+            .iter()
+            .filter_map(|s| {
+                if let Instruction::Print(e, _) = s {
+                    constant(e).map(|v| v.lo)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(prints, [1, 3]);
+    }
+
+    #[test]
+    fn calls_invalidate_addressed_constants_but_preserve_unrelated_values() {
+        let variable = |slot| Expression {
+            ty: Type::I32,
+            kind: Kind::Variable(slot),
+        };
+        let mut block = vec![
+            Instruction::Assign(0, value(1)),
+            Instruction::Assign(1, value(7)),
+            Instruction::Call(Expression {
+                ty: Type::None,
+                kind: Kind::Call(
+                    "mutate".into(),
+                    vec![Expression {
+                        ty: Type::Offset(Type::I32.id()),
+                        kind: Kind::Address(0),
+                    }],
+                ),
+            }),
+            Instruction::Print(variable(0), true),
+            Instruction::Print(variable(1), true),
+        ];
+        optimize_block(&mut block, &mut HashMap::new());
+        assert!(matches!(
+            &block[3],
+            Instruction::Print(
+                Expression {
+                    kind: Kind::Variable(0),
+                    ..
+                },
+                _
+            )
+        ));
+        assert!(matches!(
+            &block[4],
+            Instruction::Print(
+                Expression {
+                    kind: Kind::Constant(Value { lo: 7, .. }),
+                    ..
+                },
+                _
+            )
+        ));
+    }
+
+    #[test]
+    fn nested_and_indirect_offset_calls_invalidate_before_later_reads() {
+        let mut constants = HashMap::from([(0, (Type::I32, Value { lo: 1, hi: 0 }))]);
+        let offset = Expression {
+            ty: Type::Offset(Type::I32.id()),
+            kind: Kind::Variable(2),
+        };
+        let call = Expression {
+            ty: Type::I32,
+            kind: Kind::Call("mutate".into(), vec![offset]),
+        };
+        let mut expression = Expression {
+            ty: Type::I32,
+            kind: Kind::Binary(
+                ArithmeticOperator::Add,
+                Box::new(call),
+                Box::new(Expression {
+                    ty: Type::I32,
+                    kind: Kind::Variable(0),
+                }),
+            ),
+        };
+        optimize_expression(&mut expression, &mut constants);
+        assert!(
+            matches!(expression.kind, Kind::Binary(_, _, ref right) if matches!(right.kind, Kind::Variable(0)))
+        );
+    }
+
+    #[test]
+    fn rejects_inlining_print_expressions_with_callee_local_state() {
+        let mut program = Program {
+            functions: vec![
+                function(
+                    "main",
+                    vec![Instruction::Call(Expression {
+                        ty: Type::None,
+                        kind: Kind::Call("helper".into(), vec![]),
+                    })],
+                ),
+                function(
+                    "helper",
+                    vec![
+                        Instruction::Print(
+                            Expression {
+                                ty: Type::Optional(Type::String.id()),
+                                kind: Kind::Try(vec![Instruction::Assign(0, value(9))]),
+                            },
+                            true,
+                        ),
+                        Instruction::Return,
+                        Instruction::Assign(0, value(5)),
+                    ],
+                ),
+            ],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: HashMap::new(),
+        };
+        inline_small_functions(&mut program, "main");
+        assert!(matches!(
+            program.functions[0].instructions.as_slice(),
+            [Instruction::Call(_)]
+        ));
+    }
+
+    #[test]
     fn folds_propagates_and_removes_dead_ir() {
         let expression = Expression {
             ty: Type::I32,
@@ -857,7 +1042,7 @@ mod tests {
             ty: Type::Optional(Type::F128.id()),
             kind: Kind::Convert(Box::new(source)),
         };
-        optimize_expression(&mut expression, &HashMap::new());
+        optimize_expression(&mut expression, &mut HashMap::new());
         assert!(matches!(expression.kind, Kind::Convert(_)));
     }
 
