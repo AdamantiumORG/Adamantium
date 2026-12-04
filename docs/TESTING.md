@@ -84,3 +84,19 @@ It covers alias and offset lifetimes, removed bindings, invalid dereferences,
 escaped offsets, class lifecycle recursion, nested scopes, and regressions for
 previously discovered memory-safety bugs. These tests use `adamantium check`
 and do not require NASM or a native linker.
+
+## CI checks
+
+The Quality workflow validates GitHub Actions workflows with actionlint, rejects
+CRLF in tracked Bash scripts, checks Bash syntax, and builds public and private
+Rust API documentation with rustdoc warnings treated as errors. `.gitattributes`
+keeps Bash scripts in LF format on every platform.
+
+Full CI runs workspace tests and Rust documentation tests on Linux, Windows,
+and Intel macOS. A separate Linux job runs all workspace targets and the ignored
+native Linux suite with the Rust `release` profile. This checks the optimized
+compiler itself, in addition to the existing tests of Adamantium's `-O` levels.
+
+These checks adapt Rust's CI line-ending verification, internal documentation
+builds, and optimized/unoptimized compiler test coverage to this workspace;
+Rust's bootstrap, self-hosting, and distribution infrastructure are not required.

@@ -1,0 +1,2 @@
+# Bash scripts must run with Unix line endings on every checkout.
+*.sh text eol=lf

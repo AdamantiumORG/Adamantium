@@ -1,0 +1,6 @@
+# GitHub-hosted Ubuntu 26.04 ARM64 is supported, but not yet listed by
+# actionlint 1.7.12. This setting adds the label to its runner allowlist.
+# https://github.com/actions/runner-images/issues/14747
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04-arm

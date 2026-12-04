@@ -17,6 +17,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  tidy:
+    name: Workflow and Bash checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: actionlint@1.7.12
+      - name: Validate GitHub Actions workflows
+        run: actionlint -shellcheck=
+      - name: Check Bash syntax and line endings
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' script; do
+            if LC_ALL=C grep -q $'\r' "$script"; then
+              echo "::error file=$script::Bash scripts must use LF line endings"
+              exit 1
+            fi
+            bash -n "$script"
+          done < <(git ls-files -z -- '*.sh')
   affected:
     name: Find affected crates
     runs-on: ubuntu-latest
@@ -74,7 +98,7 @@ jobs:
       - name: Build API documentation
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --workspace --no-deps
+        run: cargo doc --locked --workspace --no-deps --document-private-items
       - name: Upload API documentation
         uses: actions/upload-artifact@v4
         with:

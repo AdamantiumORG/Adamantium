@@ -39,3 +39,21 @@ jobs:
           arch: x64
       - name: Run all workspace tests
         run: cargo test --locked --workspace --all-targets
+      - name: Run documentation tests
+        run: cargo test --locked --workspace --doc
+
+  release-tests:
+    name: Optimized compiler tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native toolchain
+        run: sudo apt-get update && sudo apt-get install --yes nasm
+      - name: Test all crates with Rust optimizations enabled
+        run: cargo test --locked --release --workspace --all-targets
+      - name: Test native Linux programs with the optimized compiler
+        run: cargo test --locked --release -p adamantium-cli --test native_linux -- --ignored
