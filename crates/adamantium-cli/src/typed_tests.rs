@@ -475,13 +475,15 @@ fn explicit_exit_code_is_emitted_for_the_platform_runtime() {
     let program = checked("fun main() { exit(code=23); }").unwrap();
     let assembly = crate::codegen::assembly_entry(&program, "main", false);
     assert!(assembly.contains("mov rax, 23"), "{assembly}");
-    assert!(assembly.contains("mov ecx, eax"), "{assembly}");
     let exit_call = if cfg!(any(target_os = "linux", target_os = "macos")) {
         "call ad_linux_exit"
     } else {
-        "call ExitProcess"
+        "call ad_exit"
     };
-    assert!(assembly.contains(exit_call), "{assembly}");
+    assert!(
+        assembly.contains(&format!("mov ecx, eax\n    {exit_call}")),
+        "{assembly}"
+    );
 }
 
 #[test]
