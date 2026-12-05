@@ -1,0 +1,20 @@
+pack std/collections;
+use std/collections:[HashMap,HashSet];
+
+fun main() {
+    var scores = HashMap<string,int>();
+    scores.insert("Ada", 42);
+    scores.insert("Ada", 43);
+    print.newline(scores.get("Ada"));
+    print.newline(scores.get("unknown"));
+    print.newline(scores.get_or("unknown", 0));
+
+    var names = HashSet<string>();
+    names.insert("Ada");
+    names.insert("Ada");
+    print.newline(names.len());
+
+    for name in names.values() {
+        print.newline(name);
+    }
+}

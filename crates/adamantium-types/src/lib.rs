@@ -1,3 +1,5 @@
+pub mod collections;
+
 use rustc_apfloat::{
     Float, FloatConvert, Round, Status,
     ieee::{Double, Quad, Single},

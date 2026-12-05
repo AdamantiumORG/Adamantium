@@ -35,6 +35,25 @@ var first = greeting[0];
 
 `length` counts Unicode scalar values rather than UTF-8 bytes. Indexing uses the same character positions and returns one character as a string. Strings cannot be changed through an index. An out-of-bounds index produces a recoverable runtime error and can be handled by `try`.
 
+## Optional values
+
+`Optional[T]` explicitly names a possibly absent value. A present value of `T`
+or `None` can be assigned to it. `HashMap<K,V>.get(key)` returns `Optional[V]`.
+Compare the result with `None`, print it directly, or use `get_or(key, fallback)`
+when a concrete `V` is needed.
+
+```adamantium
+fun maybe_number() result:Optional[int] {
+    result = None;
+}
+```
+
+## Hash collections
+
+`std/collections` provides `HashMap<K,V>` and `HashSet<T>` with explicit generic
+type arguments. See the [standard-library API](../standard-library.md#hash-collections)
+for supported keys, operations, copy semantics, and iteration.
+
 ## Lists
 
 `List` stores homogeneous values. The compiler can infer the element type from

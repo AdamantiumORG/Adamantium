@@ -290,7 +290,7 @@ fn optimize_expression(expression: &mut Expression, constants: &mut HashMap<usiz
             optimize_expression(left, constants);
             optimize_expression(right, constants);
         }
-        Kind::Call(_, args) | Kind::Construct(_, args, _) => {
+        Kind::Call(_, args) | Kind::Construct(_, args, _) | Kind::Collection(_, _, _, args, _) => {
             for arg in args.iter() {
                 invalidate_offset_argument(arg, constants);
             }
@@ -466,6 +466,7 @@ fn pure(expression: &Expression) -> bool {
         | Kind::Compare(_, _, _)
         | Kind::List(_) => false,
         Kind::Call(_, _)
+        | Kind::Collection(_, _, _, _, _)
         | Kind::Construct(_, _, _)
         | Kind::MethodCall(_, _, _)
         | Kind::Try(_)
@@ -494,7 +495,10 @@ fn collect_used_expression(expression: &Expression, used: &mut HashSet<usize>) {
             collect_used_expression(a, used);
             collect_used_expression(b, used);
         }
-        Kind::Call(_, args) | Kind::Construct(_, args, _) | Kind::List(args) => {
+        Kind::Call(_, args)
+        | Kind::Construct(_, args, _)
+        | Kind::List(args)
+        | Kind::Collection(_, _, _, args, _) => {
             for value in args {
                 collect_used_expression(value, used);
             }
@@ -625,7 +629,7 @@ fn collect_calls_expression(expression: &Expression, calls: &mut VecDeque<String
             collect_calls_expression(a, calls);
             collect_calls_expression(b, calls);
         }
-        Kind::List(values) => {
+        Kind::List(values) | Kind::Collection(_, _, _, values, _) => {
             for v in values {
                 collect_calls_expression(v, calls)
             }

@@ -87,6 +87,13 @@ pub mod typed {
         Convert(Box<Expression<T, V>>),
         Unwrap(Box<Expression<T, V>>, usize),
         Call(String, Vec<Expression<T, V>>),
+        Collection(
+            adamantium_types::collections::CollectionOperation,
+            T,
+            T,
+            Vec<Expression<T, V>>,
+            usize,
+        ),
         Construct(u32, Vec<Expression<T, V>>, String),
         List(Vec<Expression<T, V>>),
         StringLength(Box<Expression<T, V>>, usize),

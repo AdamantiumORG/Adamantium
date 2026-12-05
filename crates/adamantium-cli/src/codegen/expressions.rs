@@ -17,6 +17,14 @@ impl Generator {
             }
             Kind::Variable(slot) => self.load(*slot),
             Kind::Call(name, arguments) => self.call(name, arguments),
+            Kind::Collection(op, key, value, arguments, line) => {
+                let mut slots = Vec::new();
+                for argument in arguments {
+                    self.expression(argument);
+                    slots.push(self.save());
+                }
+                self.evaluate_at(*op as u32, *key, *value, &slots, *line);
+            }
             Kind::Try(instructions) => {
                 let result = self.reserve(1);
                 let failed = self.label("try_failed");

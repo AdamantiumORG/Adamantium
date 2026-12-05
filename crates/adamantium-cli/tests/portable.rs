@@ -467,3 +467,186 @@ fn input_errors_can_be_handled_with_try() {
         assert!(output.stderr.is_empty());
     }
 }
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn hash_collections_work_on_both_backends_and_optimization_levels() {
+    let project = Project::new(
+        "hash-collections",
+        r#"
+pack std/collections;
+use std/collections:[HashMap,HashSet];
+
+enum Color { red, green }
+fun mutate(map:HashMap<string,int>) result:None { map.insert("Ada",999); }
+fun make() result:HashMap<string,int> {
+    var map=HashMap<string,int>();
+    map.insert("returned",7);
+    result=map;
+}
+fun main() {
+    var map=HashMap<string,int>();
+    assert(map.is_empty());
+    assert(map.insert("Ada",42));
+    assert(not map.insert("A"+"da",43));
+    assert(map.len()==1);
+    assert(map.get_or("Ada",0)==43);
+    assert(map.get("missing")==None);
+    assert(map.insert("",0));
+    assert(map.get("")!=None);
+    assert(map.get_or("missing",-1)==-1);
+    assert(map.contains_key("Ada"));
+    assert(not map.remove("missing"));
+    var copy=map;
+    copy.insert("Ada",10);
+    assert(map.get_or("Ada",0)==43);
+    mutate(map);
+    assert(map.get_or("Ada",0)==43);
+    var alias=map.as_variable;
+    alias.insert("shared",8);
+    assert(map.contains_key("shared"));
+    var key_count=0;
+    for key in map.keys() { assert(map.contains_key(key)); key_count=key_count+1; }
+    assert(key_count==3);
+    var total=0;
+    for value in map.values() { total=total+value; }
+    assert(total==51);
+    assert(map.remove("Ada"));
+    assert(not map.contains_key("Ada"));
+    assert(copy.contains_key("Ada"));
+    map.clear();
+    assert(map.is_empty());
+    assert(copy.len()==2);
+    var returned=make();
+    assert(returned.get_or("returned",0)==7);
+
+    var set=HashSet<string>();
+    assert(set.insert("Żółw"));
+    assert(not set.insert("Ż"+"ółw"));
+    assert(set.contains("Żółw"));
+    var set_copy=set;
+    assert(set_copy.remove("Żółw"));
+    assert(set.contains("Żółw"));
+    var n=0;
+    for item in set.values() { assert(item=="Żółw"); n=n+1; }
+    assert(n==1);
+    set.clear();
+    assert(set.is_empty());
+    assert(not set.remove("Żółw"));
+
+    var numbers=HashMap<int,int>();
+    var i=0;
+    while i<2000 { assert(numbers.insert(i,i*2)); i=i+1; }
+    i=0;
+    while i<2000 { assert(numbers.get_or(i,-1)==i*2); i=i+1; }
+    i=0;
+    while i<1500 { assert(numbers.remove(i)); i=i+1; }
+    i=0;
+    while i<1500 { assert(numbers.insert(i,i*3)); i=i+1; }
+    assert(numbers.length()==2000);
+    i=0;
+    while i<1500 { assert(numbers.get_or(i,-1)==i*3); i=i+1; }
+    var number_copy=numbers;
+    i=0;
+    while i<2000 { assert(numbers.remove(i)); i=i+1; }
+    assert(numbers.is_empty());
+    assert(number_copy.len()==2000);
+
+    var lists=HashMap<string,List[List[int]]>();
+    var original=List[List[1,2],List[3,4]];
+    lists.insert("nested",original);
+    original[0][0]=99;
+    var stored=lists.get_or("nested",List[]:List[List[int]]);
+    assert(stored[0][0]==1);
+    stored[0][0]=77;
+    var lists_copy=lists;
+    lists.clear();
+    var still_stored=lists_copy.get_or("nested",List[]:List[List[int]]);
+    assert(still_stored[0][0]==1);
+    var all_values=lists_copy.values();
+    all_values[0][0][0]=88;
+    var final_stored=lists_copy.get_or("nested",List[]:List[List[int]]);
+    assert(final_stored[0][0]==1);
+    assert(lists_copy.get("nested")!=None);
+
+    var optional_values=HashMap<string,Optional[int]>();
+    optional_values.insert("none",None);
+    optional_values.insert("zero",0);
+    assert(optional_values.get("none")!=None);
+    assert(optional_values.get_or("none",1)==None);
+    assert(optional_values.get_or("zero",None)!=None);
+    var optional_copy=optional_values;
+    optional_values.clear();
+    assert(optional_copy.get("none")!=None);
+    var none_values=HashMap<int,None>();
+    none_values.insert(1,None);
+    assert(none_values.get(1)!=None);
+    assert(none_values.get(2)==None);
+
+    var wide=HashMap<string,f128>();
+    wide.insert("quad",1.25:f128);
+    print.newline(wide.get("quad"));
+    var flags=HashMap<bool,string>();
+    flags.insert(false,"false");
+    flags.insert(true,"true");
+    assert(flags.len()==2);
+    assert(flags.get_or(false,"")=="false");
+    var colors=HashSet<Color>();
+    colors.insert(Color.red);
+    colors.insert(Color.green);
+    assert(colors.len()==2);
+    var large=HashMap<i64,u64>();
+    large.insert(-9223372036854775808:i64,18446744073709551615:u64);
+    assert(large.get_or(-9223372036854775808:i64,0:u64)==(18446744073709551615:u64));
+
+    var held=HashMap<string,List[string]>();
+    held.insert("live"+" key",List["live"+" value"]);
+    i=0;
+    while i<5000 {
+        var garbage=List["temporary"+" string"];
+        var discarded=HashMap<string,List[string]>();
+        discarded.insert("temporary",garbage);
+        i=i+1;
+    }
+    var live=held.get_or("live key",List[]:List[string]);
+    assert(live[0]=="live value");
+    print.newline("collections ok");
+}
+"#,
+    );
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O1", "-O2", "-Os"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .arg("build")
+                .arg(&project.0)
+                .arg(level)
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                output.stdout, b"1.25\r\ncollections ok\r\n",
+                "{backend} {level}"
+            );
+        }
+    }
+}

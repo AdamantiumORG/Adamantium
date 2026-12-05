@@ -261,6 +261,32 @@ impl Generator<'_> {
     }
     fn clone_value(&mut self, source: usize, ty: Type) -> usize {
         match ty {
+            Type::Class(id)
+                if adamantium_types::collections::collection_types(
+                    &self.program.classes[id as usize].name,
+                    self.program.classes[id as usize]
+                        .fields
+                        .iter()
+                        .map(|f| f.ty),
+                )
+                .is_some() =>
+            {
+                let (key, value) = adamantium_types::collections::collection_types(
+                    &self.program.classes[id as usize].name,
+                    self.program.classes[id as usize]
+                        .fields
+                        .iter()
+                        .map(|f| f.ty),
+                )
+                .expect("checked collection layout");
+                self.evaluate(
+                    adamantium_types::collections::CollectionOperation::Clone as u32,
+                    key,
+                    value,
+                    &[source],
+                    0,
+                )
+            }
             Type::Class(id) => self.save(format!(
                 "(V){{(uint64_t)(uintptr_t)ad_object_clone(fields(s[{source}]),{}),0}}",
                 self.program.class_sizes[id as usize]
@@ -297,6 +323,13 @@ impl Generator<'_> {
                 self.save(format!("*fields(s[{s}])"))
             }
             Kind::Call(name, args) => self.expression_call(name, args, None)?,
+            Kind::Collection(op, key, value, arguments, line) => {
+                let mut slots = Vec::new();
+                for argument in arguments {
+                    slots.push(self.expression(argument)?);
+                }
+                self.evaluate(*op as u32, *key, *value, &slots, *line)
+            }
             Kind::MethodCall(name, object, args) => {
                 let s = self.expression(object)?;
                 self.expression_call(name, args, Some(s))?

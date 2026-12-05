@@ -113,6 +113,26 @@ impl Generator {
 
     pub(super) fn clone_class(&mut self, ty: Type) {
         match ty {
+            Type::Class(id)
+                if adamantium_types::collections::collection_types(
+                    &self.classes[id as usize].name,
+                    self.classes[id as usize].fields.iter().map(|f| f.ty),
+                )
+                .is_some() =>
+            {
+                let (key, value) = adamantium_types::collections::collection_types(
+                    &self.classes[id as usize].name,
+                    self.classes[id as usize].fields.iter().map(|f| f.ty),
+                )
+                .expect("checked collection layout");
+                let source = self.save();
+                self.evaluate(
+                    adamantium_types::collections::CollectionOperation::Clone as u32,
+                    key,
+                    value,
+                    &[source],
+                );
+            }
             Type::Class(id) => self.emit(format!(
                 "    mov rcx, rax\n    mov edx, {}\n    call ad_object_clone\n    xor edx, edx",
                 self.class_sizes[id as usize]

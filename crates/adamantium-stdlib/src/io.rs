@@ -52,7 +52,7 @@ mod tests {
     use super::*;
     #[test]
     fn reads_lines_unicode_whitespace_and_eof() {
-        let mut reader = &"  Żółw  \r\n\nlast\r".as_bytes()[..];
+        let mut reader = "  Żółw  \r\n\nlast\r".as_bytes();
         for expected in ["  Żółw  ", "", "last\r", ""] {
             assert_eq!(read_line_from(&mut reader).unwrap(), expected);
         }

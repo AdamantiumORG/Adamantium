@@ -1,3 +1,4 @@
+mod collections;
 pub mod types;
 
 use std::cell::{Cell, RefCell};
@@ -470,7 +471,11 @@ pub unsafe extern "C" fn ad_evaluate(request: *mut Request) -> u32 {
     let Some(ty) = Type::from_id(request.ty) else {
         return 2;
     };
-    let result = if request.operation == 5 {
+    let result = if let Some(op) =
+        adamantium_types::collections::CollectionOperation::from_id(request.operation)
+    {
+        unsafe { collections::evaluate(request, op) }
+    } else if request.operation == 5 {
         let Some(from) = Type::from_id(request.from) else {
             return 2;
         };

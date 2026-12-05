@@ -17,6 +17,7 @@ cargo run -p adamantium-cli -- run examples/hello_world
 | [enums](enums/code/main.ad) | Exhaustive enum matching |
 | [traits](traits/code/main.ad) | Trait implementation by a class |
 | [lists](lists/code/main.ad) | List mutation and iteration |
+| [hash_collections](hash_collections/code/main.ad) | Generic HashMap and HashSet operations |
 
 Examples only use behavior supported by the checked-in compiler. File access
 is demonstrated separately by the AdamantiumFiles package, and an HTTP example

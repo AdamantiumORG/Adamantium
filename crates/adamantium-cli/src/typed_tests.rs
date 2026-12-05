@@ -719,3 +719,40 @@ fn checks_console_input_and_standard_io_bindings() {
     )
     .unwrap();
 }
+
+#[test]
+fn checks_hash_map_and_hash_set_types() {
+    let source = r#"
+pack std/collections;
+use std/collections:[HashMap,HashSet];
+fun main() {
+    var scores=HashMap<string,int>();
+    scores.insert("Ada",42);
+    print.newline(scores.get("Ada"));
+    print.newline(scores.get_or("missing",0));
+    print.newline(scores.contains_key("Ada"));
+    print.newline(scores.len());
+    for key in scores.keys() { print.newline(key); }
+    var names=HashSet<string>();
+    names.insert("Ada");
+    names.remove("Ada");
+    print.newline(names.is_empty());
+}
+"#;
+    let parsed = syntax::parse_modules(&[(String::new(), source.into())]).unwrap();
+    check(&parsed).unwrap();
+    for body in [
+        "var m=HashMap<string,int>(); m.insert(1,2);",
+        "var m=HashMap<string,int>(); m.insert(\"a\",\"b\");",
+        "var s=HashSet<string>(); s.insert(1);",
+        "var s=HashSet<f64>();",
+        "var m=HashMap<string,int>(storage_size=1);",
+        "var s=HashSet<int>(); __collections_clear(s);",
+    ] {
+        let source = format!(
+            "pack std/collections; use std/collections:[HashMap,HashSet]; fun main() {{ {body} }}"
+        );
+        let parsed = syntax::parse_modules(&[(String::new(), source)]).unwrap();
+        assert!(check(&parsed).is_err(), "accepted {body}");
+    }
+}

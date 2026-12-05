@@ -1,3 +1,6 @@
+use adamantium_types::collections::{
+    CollectionOperation, collection_types, hashable, supported_value,
+};
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 #[path = "typed_tests.rs"]
@@ -142,6 +145,21 @@ pub fn check(program: &syntax::Program) -> Result<Program, String> {
         })
         .collect();
     validate_operator_methods(program, &signatures)?;
+    for class in &program.classes {
+        if let Some((key, value)) = collection_types(&class.name, class.fields.iter().map(|f| f.ty))
+        {
+            if !hashable(key) {
+                return Err(format!(
+                    "HashMap/HashSet keys must be integers, string, bool, or enums; found {key}"
+                ));
+            }
+            if !supported_value(value) {
+                return Err(format!(
+                    "HashMap values support primitive, enum, Optional, and List types; found {value}"
+                ));
+            }
+        }
+    }
     let mut functions = Vec::new();
     for function in &program.functions {
         let mut checker = Checker {
@@ -314,6 +332,45 @@ impl Checker<'_> {
         })
     }
     fn call_expression(&mut self, call: &syntax::Call) -> Result<Expression, String> {
+        if let Some(op) = CollectionOperation::builtin(&call.name) {
+            let receiver = self.expression(&call.arguments[0], None)?;
+            let Type::Class(id) = receiver.ty else {
+                return Err(call
+                    .position
+                    .error("collection intrinsic requires a collection receiver"));
+            };
+            let class = &self.classes[id as usize];
+            let (key, value) = collection_types(&class.name, class.fields.iter().map(|f| f.ty))
+                .filter(|_| self.owner == Some(id))
+                .ok_or_else(|| {
+                    call.position
+                        .error("collection intrinsics are private to std/collections")
+                })?;
+            let parameters = match op {
+                CollectionOperation::Insert | CollectionOperation::GetOr => vec![key, value],
+                CollectionOperation::Get
+                | CollectionOperation::Contains
+                | CollectionOperation::Remove => vec![key],
+                _ => vec![],
+            };
+            let mut arguments = vec![receiver];
+            arguments.extend(self.arguments(&call.arguments[1..], &parameters)?);
+            let ty = match op {
+                CollectionOperation::Get => Type::Optional(value.id()),
+                CollectionOperation::GetOr => value,
+                CollectionOperation::Insert
+                | CollectionOperation::Contains
+                | CollectionOperation::Remove => Type::Bool,
+                CollectionOperation::Length => Type::U64,
+                CollectionOperation::Keys => Type::List(key.id()),
+                CollectionOperation::Values => Type::List(value.id()),
+                _ => Type::None,
+            };
+            return Ok(Expression {
+                ty,
+                kind: Kind::Collection(op, key, value, arguments, call.position.line()),
+            });
+        }
         if call.name == "input" && !self.signatures.contains_key("input") {
             let prompt = match call.arguments.first() {
                 Some(prompt) => self.expression(prompt, Some(Type::String))?,
@@ -475,6 +532,11 @@ impl Checker<'_> {
             },
             Expr::Construct(id, provided) => {
                 let class = &self.classes[*id as usize];
+                let collection =
+                    collection_types(&class.name, class.fields.iter().map(|f| f.ty)).is_some();
+                if collection && !provided.is_empty() {
+                    return Err("HashMap and HashSet constructors take no arguments".into());
+                }
                 let mut fields = Vec::new();
                 for field in &class.fields {
                     let matching = provided
@@ -482,7 +544,9 @@ impl Checker<'_> {
                         .filter(|(name, _)| name == &field.name)
                         .collect::<Vec<_>>();
                     if matching.len() > 1
-                        || (matching.is_empty() && !matches!(field.ty, Type::Optional(_)))
+                        || (matching.is_empty()
+                            && !collection
+                            && !matches!(field.ty, Type::Optional(_)))
                     {
                         return Err(format!(
                             "class '{}' requires field '{}' exactly once unless it is optional",

@@ -30,3 +30,7 @@ fun main() {
 ```
 
 See [console I/O](../standard-library.md#console-input-and-output) for its API.
+
+`std/collections` is also bundled. Use
+`pack std/collections; use std/collections:[HashMap,HashSet];` to load hash maps
+and sets; see the [collection API](../standard-library.md#hash-collections).

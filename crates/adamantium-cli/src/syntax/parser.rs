@@ -383,6 +383,61 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
             }
         }
     }
+    // Specialized collection fields may use enums declared by the caller.
+    // Resolve these declarations before the generated classes, retaining spans.
+    if !generated_classes.is_empty() {
+        let mut enums = Vec::new();
+        let mut remaining = Vec::new();
+        let mut depth = 0usize;
+        let mut index = 0;
+        while index < rewritten.len() {
+            if depth == 0 && rewritten[index].0.is_word("enum") {
+                if remaining
+                    .last()
+                    .is_some_and(|(token, _): &PositionedToken| {
+                        token.is_word("pub") || token.is_word("priv")
+                    })
+                {
+                    enums.push(remaining.pop().unwrap());
+                }
+                if remaining
+                    .last()
+                    .is_some_and(|(token, _)| *token == Token::Symbol(']'))
+                {
+                    return Err(rewritten[index].1.error("enums cannot be decorated"));
+                }
+                let mut end = index;
+                let mut enum_depth = 0usize;
+                while end < rewritten.len() {
+                    match rewritten[end].0 {
+                        Token::Symbol('{') => enum_depth += 1,
+                        Token::Symbol('}') if enum_depth > 0 => {
+                            enum_depth -= 1;
+                            if enum_depth == 0 {
+                                end += 1;
+                                break;
+                            }
+                        }
+                        _ => (),
+                    }
+                    end += 1;
+                }
+                enums.extend_from_slice(&rewritten[index..end]);
+                index = end;
+                continue;
+            }
+            match rewritten[index].0 {
+                Token::Symbol('{') => depth += 1,
+                Token::Symbol('}') => depth = depth.saturating_sub(1),
+                _ => (),
+            }
+            remaining.push(rewritten[index].clone());
+            index += 1;
+        }
+        enums.append(&mut generated_classes);
+        generated_classes = enums;
+        rewritten = remaining;
+    }
     generated_classes.extend(rewritten);
     generated_classes.extend(generated_functions);
     let mut rewritten = generated_classes;
@@ -756,14 +811,18 @@ impl Parser {
         let Token::Word(name) = self.next() else {
             return Err(position.error("expected a type name"));
         };
-        if name == "List" {
+        if name == "List" || name == "Optional" {
             self.symbol('[')?;
             let element = self.type_name()?;
             self.symbol(']')?;
             if element.id() > u32::MAX >> 3 {
                 return Err(position.error("type nesting exceeds the supported depth"));
             }
-            return Ok(Type::List(element.id()));
+            return Ok(if name == "List" {
+                Type::List(element.id())
+            } else {
+                Type::Optional(element.id())
+            });
         }
         Type::parse(&name)
             .or_else(|| self.type_aliases.get(&name).copied())
@@ -1305,7 +1364,7 @@ impl Parser {
                     let slot = self.variable(&name, true, position)?;
                     let member_position = self.position();
                     let member = self.name()?;
-                    if member == "remove" {
+                    if member == "remove" && self.peek() != &Token::Symbol('(') {
                         if self.lifecycle_hook.as_deref() == Some("__remove__")
                             && matches!(self.types[slot], Some(Type::Class(_)))
                         {
@@ -2290,14 +2349,19 @@ pub fn parse_modules_with_mode(
     files: &[(String, String)],
     professional: bool,
 ) -> Result<Program, String> {
-    if !files.iter().any(|(name, _)| name == "std/io")
-        && files.iter().any(|(_, source)| {
-            module_dependencies(source).is_ok_and(|deps| deps.iter().any(|name| name == "std/io"))
-        })
-    {
-        let mut files = files.to_vec();
-        files.push(("std/io".into(), include_str!("../stdlib/io.ad").into()));
-        return parse_modules_with_mode(&files, professional);
+    for (module, source) in [
+        ("std/io", include_str!("../stdlib/io.ad")),
+        ("std/collections", include_str!("../stdlib/collections.ad")),
+    ] {
+        if !files.iter().any(|(name, _)| name == module)
+            && files.iter().any(|(_, source)| {
+                module_dependencies(source).is_ok_and(|deps| deps.iter().any(|name| name == module))
+            })
+        {
+            let mut files = files.to_vec();
+            files.push((module.into(), source.into()));
+            return parse_modules_with_mode(&files, professional);
+        }
     }
     let mut token_files = Vec::new();
     let mut exports = HashMap::new();
@@ -2862,7 +2926,10 @@ fn validate_expr(expr: &Expr, signatures: &HashMap<String, (usize, usize)>) -> R
     }
 }
 fn validate_call(call: &Call, signatures: &HashMap<String, (usize, usize)>) -> Result<(), String> {
-    let builtin = (call.name == "input").then_some((0, 1));
+    let builtin = (call.name == "input").then_some((0, 1)).or_else(|| {
+        adamantium_types::collections::CollectionOperation::builtin(&call.name)
+            .map(|op| (op.arguments(), op.arguments()))
+    });
     let (required, total) = signatures
         .get(&call.name)
         .or(builtin.as_ref())

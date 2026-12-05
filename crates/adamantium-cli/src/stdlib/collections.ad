@@ -1,0 +1,27 @@
+// Private fields store runtime-managed open-addressed hash tables.
+pub class HashMap<K,V>(storage_keys:List[K], storage_values:List[V], storage_states:List[u8], storage_size:u64, storage_used:u64) {
+    fun __new__() { __collections_init(self); }
+    pub fun insert(key:K, value:V) result:bool { result=__collections_insert(self,key,value); }
+    pub fun get(key:K) result:Optional[V] { result=__collections_get(self,key); }
+    pub fun get_or(key:K, fallback:V) result:V { result=__collections_get_or(self,key,fallback); }
+    pub fun contains_key(key:K) result:bool { result=__collections_contains(self,key); }
+    pub fun remove(key:K) result:bool { result=__collections_remove(self,key); }
+    pub fun len() result:u64 { result=__collections_len(self); }
+    pub fun length() result:u64 { result=__collections_len(self); }
+    pub fun is_empty() result:bool { result=__collections_len(self)==0; }
+    pub fun clear() result:None { __collections_clear(self); }
+    pub fun keys() result:List[K] { result=__collections_keys(self); }
+    pub fun values() result:List[V] { result=__collections_values(self); }
+}
+
+pub class HashSet<T>(storage_keys:List[T], storage_values:List[bool], storage_states:List[u8], storage_size:u64, storage_used:u64) {
+    fun __new__() { __collections_init(self); }
+    pub fun insert(value:T) result:bool { result=__collections_insert(self,value,true); }
+    pub fun contains(value:T) result:bool { result=__collections_contains(self,value); }
+    pub fun remove(value:T) result:bool { result=__collections_remove(self,value); }
+    pub fun len() result:u64 { result=__collections_len(self); }
+    pub fun length() result:u64 { result=__collections_len(self); }
+    pub fun is_empty() result:bool { result=__collections_len(self)==0; }
+    pub fun clear() result:None { __collections_clear(self); }
+    pub fun values() result:List[T] { result=__collections_keys(self); }
+}

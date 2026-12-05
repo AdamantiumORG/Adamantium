@@ -1183,3 +1183,26 @@ fn decorators_report_invalid_targets_exclusions_and_signatures() {
         );
     }
 }
+
+#[test]
+fn generic_class_enum_arguments_preserve_enum_declarations_and_reject_decorators() {
+    parse(
+        r#"
+        class Box<T>(pub value:T) { fun __new__() {} }
+        enum Color { red, green }
+        fun main() { var b=Box<Color>(value=Color.red); print.newline(b.value); }
+    "#,
+    )
+    .unwrap();
+    let error = parse(
+        r#"
+        class Box<T>(pub value:T) { fun __new__() {} }
+        fun decorate() result:None {}
+        #[decorate]
+        enum Color { red, green }
+        fun main() { var b=Box<Color>(value=Color.red); }
+    "#,
+    )
+    .unwrap_err();
+    assert!(error.contains("enums cannot be decorated"), "{error}");
+}

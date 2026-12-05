@@ -1,4 +1,17 @@
-//! Collection helpers shared by Adamantium `List` bindings.
+//! Generic host collections and helpers shared by language bindings.
+pub use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+    hash::{BuildHasher, Hash},
+    sync::LazyLock,
+};
+
+static HASH_STATE: LazyLock<std::collections::hash_map::RandomState> =
+    LazyLock::new(std::collections::hash_map::RandomState::new);
+
+/// Hash a key using a process-randomized seed; hashes are not persistent IDs.
+pub fn hash_key<T: Hash + ?Sized>(key: &T) -> u64 {
+    HASH_STATE.hash_one(key)
+}
 
 pub fn contains<T: PartialEq>(values: &[T], value: &T) -> bool {
     values.contains(value)

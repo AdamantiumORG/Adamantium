@@ -16,7 +16,7 @@ rules and include tests on every supported host.
 | Module | Contract |
 | --- | --- |
 | `io` | UTF-8 console line input and flushed text output |
-| `collections` | Search, reverse, and sort collection values without changing the input |
+| `collections` | Generic hash maps and sets, plus non-mutating List helpers |
 | `time` | Unix time in milliseconds, monotonic elapsed time, and sleeping |
 | `random` | Process-seeded random values, deterministic seeding, and half-open ranges |
 | `environment` | Read environment variables and the current directory |
@@ -36,7 +36,7 @@ language-style names, but must preserve these arguments, results, and effects.
 | Module | Operations |
 | --- | --- |
 | `io` | `read_line`, `read_line_from(reader)`, `write(text)`, `writeln(text)`, `write_to(writer, text, newline)` |
-| `collections` | `contains`, `index_of`, `reversed`, `sorted` |
+| `collections` | `HashMap<K,V>`, `HashSet<T>`, `contains`, `index_of`, `reversed`, `sorted` |
 | `time` | `unix_milliseconds`, `sleep_milliseconds`, `Stopwatch.start`, `Stopwatch.elapsed_milliseconds` |
 | `random` | `seed`, `next_u64`, `range(start, end)` |
 | `environment` | `get`, `exists`, `current_directory` |
@@ -83,6 +83,80 @@ and portable C backends.
 
 The Rust `adamantium_stdlib::io` module provides the same line and output
 contracts, including stream-based helpers for embedding and testing.
+
+## Hash collections
+
+The compiler bundles `std/collections`, with generic `HashMap<K,V>` and
+`HashSet<T>` classes. No package installation is required:
+
+```adamantium
+pack std/collections;
+use std/collections:[HashMap,HashSet];
+
+fun main() {
+    var scores = HashMap<string,int>();
+    scores.insert("Ada", 42);
+    scores.insert("Ada", 43);
+    print.newline(scores.get("Ada"));
+    print.newline(scores.get("unknown"));
+    print.newline(scores.get_or("unknown", 0));
+
+    var names = HashSet<string>();
+    names.insert("Ada");
+    names.insert("Ada");
+    print.newline(names.len());
+
+    for name in names.values() {
+        print.newline(name);
+    }
+}
+```
+
+This prints `43`, `None`, `0`, `1`, and `Ada` on separate lines.
+Constructors take no arguments; type arguments must be explicit.
+
+| Method | HashMap | HashSet |
+| --- | --- | --- |
+| `insert` | `insert(key, value)` adds or replaces a value | `insert(value)` adds a unique value |
+| `get(key)` | Returns `Optional[V]`; a missing key returns `None` | — |
+| `get_or(key, fallback)` | Returns the stored value or the fallback | — |
+| `contains_key(key)` / `contains(value)` | Tests whether a key exists | Tests membership |
+| `remove` | `remove(key)` returns whether a key existed | `remove(value)` returns whether a value existed |
+| `len()` / `length()` | Entry count as `u64` | Unique value count as `u64` |
+| `is_empty()` | Tests for zero entries | Tests for zero values |
+| `clear()` | Removes every entry | Removes every value |
+| `keys()` | Returns an independent `List[K]` | — |
+| `values()` | Returns an independent `List[V]` | Returns an independent `List[T]` |
+
+`insert` returns `true` for a new key/value and `false` for an existing one.
+Replacing a map value does not change its entry count. Stored zero, `false`,
+and empty strings remain distinguishable from a missing key.
+
+Keys and set elements support every integer width, strings, booleans, and
+enums. Strings hash and compare by UTF-8 content. Floating-point keys, List
+keys, and class keys are rejected by the compiler. Map values support primitive
+types (including floating point), enums, and recursively composed `List` and
+`Optional` types. Class and offset values are not supported yet.
+
+The runtime uses open addressing, process-randomized hashing, and automatic
+growth. Table probes for lookup, insertion, and removal have average constant-time
+cost; copying List payloads adds time proportional to the copied data.
+Iteration order is unspecified and may change between runs or mutations.
+Iterate through the snapshots from `keys()` or `values()`; direct iteration
+through a map or set is not supported. Snapshot creation and collection copying
+are linear in the table capacity and recursively copy List values.
+
+Direct assignment and passing a collection as a function argument create
+independent copies, including stored Lists. Reads (`get`, `get_or`, `values`)
+return independently mutable List values. Explicit `.as_variable` aliases
+continue to share a collection. The existing restrictions on nested class-field
+copying also apply when a collection is embedded inside another class.
+All backing storage is traced by the runtime garbage collector.
+Both the C11 and NASM backends implement the same contract.
+
+The Rust host module also exports `HashMap`, `HashSet`, and `VecDeque` from
+`std::collections`, alongside `hash_key` and the existing List helpers.
+`VecDeque` currently has a Rust host API only.
 
 ## Networking example
 

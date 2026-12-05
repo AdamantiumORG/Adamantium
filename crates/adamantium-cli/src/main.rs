@@ -1907,7 +1907,8 @@ fn load_modules(
                 modules
                     .into_iter()
                     .filter(|module| {
-                        module != "std/io" && !local_packages.contains(module.as_str())
+                        !matches!(module.as_str(), "std/io" | "std/collections")
+                            && !local_packages.contains(module.as_str())
                     })
                     .collect()
             })
