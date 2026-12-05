@@ -13,6 +13,7 @@ dependencies = [
 name = "adamantium-cli"
 version = "0.1.0"
 dependencies = [
+ "adamantium-codegen",
  "adamantium-compiler",
  "adamantium-diagnostics",
  "adamantium-fmt",
@@ -32,6 +33,7 @@ name = "adamantium-codegen"
 version = "0.1.0"
 dependencies = [
  "adamantium-ir",
+ "adamantium-types",
 ]
 
 [[package]]

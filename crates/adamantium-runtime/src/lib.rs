@@ -542,6 +542,7 @@ pub struct PackageCall {
     count: u32,
     result_type: u32,
     filesystem: u32,
+    // 0: wasm is a UTF-8 filesystem path; 1: wasm is embedded module bytes.
     reserved: u32,
     output: Value,
 }
@@ -578,7 +579,7 @@ fn package_result(bytes: &[u8], ty: Type) -> Result<Value, String> {
 
 /// # Safety
 /// `request` must point to an initialized, writable `PackageCall` and all
-/// contained string values must remain readable for this call.
+/// contained strings and embedded module bytes must remain readable for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ad_package_call(request: *mut PackageCall) -> u32 {
     let Some(request) = (unsafe { request.as_mut() }) else {
@@ -591,7 +592,23 @@ pub unsafe extern "C" fn ad_package_call(request: *mut PackageCall) -> u32 {
         if request.filesystem > 2 {
             return Err("package call has an invalid filesystem permission".into());
         }
-        let wasm = unsafe { value_text(request.wasm)? };
+        let bytes = match request.reserved {
+            0 => std::fs::read(unsafe { value_text(request.wasm)? })
+                .map_err(|error| error.to_string())?,
+            1 if request.wasm.hi == 0 => Vec::new(),
+            1 if request.wasm.lo != 0 => {
+                // SAFETY: the caller keeps the module bytes readable for this call.
+                unsafe {
+                    std::slice::from_raw_parts(
+                        request.wasm.lo as *const u8,
+                        request.wasm.hi as usize,
+                    )
+                }
+                .to_vec()
+            }
+            1 => return Err("invalid embedded package pointer".into()),
+            _ => return Err("invalid package source kind".into()),
+        };
         let command = unsafe { value_text(request.command)? };
         let mut arguments = vec!["adamantium-packet".to_owned(), command];
         for index in 0..request.count as usize {
@@ -625,7 +642,6 @@ pub unsafe extern "C" fn ad_package_call(request: *mut PackageCall) -> u32 {
         let mut config = Config::default();
         config.consume_fuel(true);
         let engine = Engine::new(&config);
-        let bytes = std::fs::read(&wasm).map_err(|error| error.to_string())?;
         adamantium_wasm::validate_package(&bytes)?;
         let module = Module::new(&engine, &bytes).map_err(|error| error.to_string())?;
         let mut linker: Linker<PackageState> = Linker::new(&engine);

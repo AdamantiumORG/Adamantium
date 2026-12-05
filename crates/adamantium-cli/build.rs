@@ -10,6 +10,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../adamantium-runtime/Cargo.toml");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
+    println!("cargo:rustc-env=ADAMANTIUM_HOST_TARGET={target}");
     if !matches!(
         target.as_str(),
         "x86_64-pc-windows-msvc"
@@ -18,6 +19,8 @@ fn main() {
             | "x86_64-apple-darwin"
             | "aarch64-pc-windows-msvc"
             | "aarch64-unknown-linux-gnu"
+            | "aarch64-unknown-linux-musl"
+            | "aarch64-apple-darwin"
     ) {
         fs::write(out.join("runtime.lib"), []).unwrap();
         fs::write(out.join("runtime-libraries.txt"), "").unwrap();

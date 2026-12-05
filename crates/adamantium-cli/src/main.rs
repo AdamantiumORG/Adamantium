@@ -1,6 +1,7 @@
 mod codegen;
 mod diagnostics;
 mod formatter;
+mod native_target;
 mod optimizer;
 mod packages;
 mod syntax;
@@ -139,7 +140,7 @@ Usage:\n\
   adamantium package publish [PACKAGE_DIRECTORY]\n\
   adamantium clean [PROJECT_DIRECTORY]\n\
   adamantium clear [PROJECT_DIRECTORY]\n\
-  adamantium build [PROJECT_DIRECTORY] [-O0|-O1|-O2|-Os]\n\
+  adamantium build [PROJECT_DIRECTORY] [-O0|-O1|-O2|-Os] [--target TRIPLE] [--emit c|object|executable]\n\
   adamantium run [PROJECT_DIRECTORY] [-O0|-O1|-O2|-Os] [--name value ...]\n\
   adamantium test list [PROJECT_DIRECTORY]\n\
   adamantium test run [PROJECT_DIRECTORY] [TEST_NAME] [--verbose]\n\
@@ -158,8 +159,8 @@ Options:\n\
   --version, -V     Show the compiler version\n\n\
 PROJECT_DIRECTORY defaults to the current directory. `clean` and `clear` are aliases and remove only PROJECT_DIRECTORY/target.\n\
 For compatibility, `adamantium PROJECT_DIRECTORY` is the same as `adamantium build PROJECT_DIRECTORY`.\n\
-The portable Windows and Linux packages include NASM and a linker. Source builds require NASM and a platform linker.\n\
-Override tools with ADAMANTIUM_NASM and ADAMANTIUM_LINKER.\n\n\
+x86-64 uses NASM by default; ARM64 uses the portable C backend. Set ADAMANTIUM_BACKEND=c to use it on x86-64.\n\
+Override tools with ADAMANTIUM_NASM, ADAMANTIUM_CC and ADAMANTIUM_LINKER. Explicit --target uses Clang and the portable backend.\n\n\
 Examples:\n\
   adamantium new HelloWorld\n\
   cd HelloWorld && adamantium run\n\
@@ -181,6 +182,7 @@ enum Action {
     TestRun(PathBuf, Option<String>, bool),
     LanguageTests(PathBuf, bool),
     Build(PathBuf, optimizer::Level),
+    TargetBuild(PathBuf, optimizer::Level, native_target::Options),
     Run(PathBuf, optimizer::Level, Vec<OsString>),
     New(PathBuf),
     Init(PathBuf),
@@ -223,6 +225,10 @@ fn cli(args: Vec<OsString>) -> Result<ExitCode, String> {
         }
         Action::LanguageTests(root, verbose) => {
             return adamantium_testing::run_language_tests(&root, verbose, &CliLanguageCompiler);
+        }
+        Action::TargetBuild(root, level, options) => {
+            let artifact = native_target::build(&root, level, options)?;
+            println!("Built {}", artifact.display());
         }
         Action::Build(root, level) => {
             let executable = build(&root, level)?;
@@ -289,13 +295,18 @@ fn action(args: Vec<OsString>) -> Result<Action, String> {
         return Ok(Action::Completions(shell));
     }
     if first == "build" {
-        let (level, remaining) = optimization_arguments(args.collect())?;
+        let (options, arguments) = native_target::arguments(args.collect())?;
+        let (level, remaining) = optimization_arguments(arguments)?;
         let root = match remaining.as_slice() {
             [] => current_directory()?.into(),
             [root] => root.into(),
             _ => return Err("too many arguments for 'adamantium build'; use --help".into()),
         };
-        return Ok(Action::Build(root, level));
+        return Ok(if let Some(options) = options {
+            Action::TargetBuild(root, level, options)
+        } else {
+            Action::Build(root, level)
+        });
     }
     if first == "check" {
         let root = args.next().map_or_else(current_directory, Ok)?;
@@ -908,6 +919,7 @@ fn emit_executable(
 ) -> Result<PathBuf, String> {
     let target = root.join("target");
     fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+    let portable = portable_backend()?;
     let asm = target.join(format!("{output_name}.asm"));
     let obj = target.join(if cfg!(any(target_os = "linux", target_os = "macos")) {
         format!("{output_name}.o")
@@ -926,13 +938,29 @@ fn emit_executable(
     });
     let runtime_bytes = include_bytes!(concat!(env!("OUT_DIR"), "/runtime.lib"));
     if runtime_bytes.is_empty() {
-        return Err(
-            "building Adamantium executables is supported on Windows, Linux, and macOS x86-64"
-                .into(),
-        );
+        return Err("this compiler build has no runtime for its host target".into());
     }
     fs::write(&runtime, runtime_bytes).map_err(|e| e.to_string())?;
     let optimized = optimizer::optimize(statements.clone(), entry, level);
+    if portable {
+        let source = target.join(format!("{output_name}.c"));
+        fs::write(&source, native_target::source_text(&optimized, entry)?)
+            .map_err(|error| error.to_string())?;
+        let mut compiler = Command::new(c_compiler());
+        if cfg!(windows) {
+            compiler.args(["-target", env!("ADAMANTIUM_HOST_TARGET")]);
+        }
+        compiler
+            .args(["-std=c11", "-fno-strict-aliasing", "-c"])
+            .arg(native_target::optimization_flag(level))
+            .arg(&source)
+            .arg("-o")
+            .arg(&obj);
+        execute(&mut compiler, "portable C compiler")?;
+        link(&target, project_name, &obj, &runtime, &exe)?;
+        return Ok(exe);
+    }
+
     fs::write(
         &asm,
         codegen::assembly_entry(&optimized, entry, level.optimizes_assembly()),
@@ -958,6 +986,29 @@ fn emit_executable(
     Ok(exe)
 }
 
+fn portable_backend() -> Result<bool, String> {
+    match env::var("ADAMANTIUM_BACKEND").as_deref() {
+        Ok("c") => Ok(true),
+        Ok("nasm") if cfg!(target_arch = "x86_64") => Ok(false),
+        Ok("nasm") => {
+            Err("NASM backend requires an x86-64 target; use ADAMANTIUM_BACKEND=c".into())
+        }
+        Ok(other) => Err(format!("unknown backend '{other}'; expected c or nasm")),
+        Err(env::VarError::NotPresent) => Ok(!cfg!(target_arch = "x86_64")),
+        Err(error) => Err(format!("invalid ADAMANTIUM_BACKEND: {error}")),
+    }
+}
+
+fn c_compiler() -> OsString {
+    env::var_os("ADAMANTIUM_CC").unwrap_or_else(|| {
+        if cfg!(windows) {
+            "clang".into()
+        } else {
+            "cc".into()
+        }
+    })
+}
+
 fn check(root: &Path) -> Result<(), String> {
     analyze(root).map(|_| ())
 }
@@ -972,10 +1023,10 @@ fn doctor(root: &Path) -> Result<ExitCode, String> {
                 target_os = "linux",
                 target_os = "macos"
             ),
-            target_arch = "x86_64"
+            any(target_arch = "x86_64", target_arch = "aarch64")
         )),
         format!("platform: {}-{}", env::consts::OS, env::consts::ARCH),
-        "use a supported Windows, Linux, or macOS x86-64 build of Adamantium",
+        "use a supported Windows, Linux, or macOS x86-64 or ARM64 build of Adamantium",
         &mut failures,
     );
     doctor_result(
@@ -991,17 +1042,31 @@ fn doctor(root: &Path) -> Result<ExitCode, String> {
         &mut failures,
     );
 
-    let nasm = nasm_command();
-    let nasm_check = command_summary(&nasm, &["--version"]);
-    doctor_result(
-        nasm_check.is_some(),
-        format!(
-            "NASM: {}",
-            nasm_check.unwrap_or_else(|| format!("not found ({})", nasm.to_string_lossy()))
-        ),
-        "install NASM, use the portable distribution, or set ADAMANTIUM_NASM",
-        &mut failures,
-    );
+    if portable_backend()? {
+        let compiler = c_compiler();
+        let summary = command_summary(&compiler, &["--version"]);
+        doctor_result(
+            summary.is_some(),
+            format!(
+                "C compiler: {}",
+                summary.unwrap_or_else(|| format!("not found ({})", compiler.to_string_lossy()))
+            ),
+            "install Clang/GCC or set ADAMANTIUM_CC",
+            &mut failures,
+        );
+    } else {
+        let nasm = nasm_command();
+        let nasm_check = command_summary(&nasm, &["--version"]);
+        doctor_result(
+            nasm_check.is_some(),
+            format!(
+                "NASM: {}",
+                nasm_check.unwrap_or_else(|| format!("not found ({})", nasm.to_string_lossy()))
+            ),
+            "install NASM, use the portable distribution, or set ADAMANTIUM_NASM",
+            &mut failures,
+        );
+    }
 
     let (linker, linker_arguments) = linker_probe();
     let linker_check = command_summary(&linker, &linker_arguments);
@@ -1865,7 +1930,14 @@ fn link(target: &Path, _name: &str, obj: &Path, runtime: &Path, exe: &Path) -> R
         if use_bundled_zig {
             command.arg("cc");
             if cfg!(target_env = "musl") {
-                command.args(["-target", "x86_64-linux-musl"]);
+                command.args([
+                    "-target",
+                    if cfg!(target_arch = "aarch64") {
+                        "aarch64-linux-musl"
+                    } else {
+                        "x86_64-linux-musl"
+                    },
+                ]);
             }
         }
         if cfg!(target_env = "musl") {

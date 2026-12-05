@@ -60,6 +60,7 @@ $windowsLibraries = @(
     "kernel32.lib",
     "msvcrt.lib",
     "ntdll.lib",
+    "synchronization.lib",
     "ucrt.lib",
     "userenv.lib",
     "vcruntime.lib",

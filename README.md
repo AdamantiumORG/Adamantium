@@ -10,8 +10,9 @@ without giving up explicit control.**
 [Install](#installation) | [Documentation](docs/README.md) | [Try online](docs/PLAYGROUND.md) | [Versioning](docs/VERSIONING.md) | [Examples](examples/README.md) | [Contributing](CONTRIBUTING.md)
 
 Adamantium is an experiment in building an approachable, statically typed
-language from scratch. Its Rust compiler turns `.ad` source into NASM assembly
-and then into native Windows or Linux x86-64 executables.
+language from scratch. Its Rust compiler turns `.ad` source into native
+Windows, Linux and macOS executables through NASM (x86-64) or a portable C11
+backend (x86-64 and ARM64).
 
 ```text
 $ adamantium new HelloWorld
@@ -31,7 +32,7 @@ fun main() {
 ```
 
 ```text
-Adamantium source -> compiler written in Rust -> NASM -> native x86-64 executable
+Adamantium source -> typed IR -> NASM or C11 -> native executable
 ```
 
 Adamantium started with NASM because textual x86-64 output is easy to inspect,
@@ -39,8 +40,8 @@ compare in tests, and debug while the language semantics are still evolving.
 NASM also keeps instruction selection and calling conventions visible to people
 learning how the compiler works. The platform linker combines that object code
 with the Rust runtime. Target-independent typed IR now separates language
-semantics from this backend, so LLVM can serve ARM64 and future targets without
-forcing the original x86-64 path to be rewritten first. See the
+semantics from this backend. The portable C11 backend uses the same typed IR
+and delegates instruction selection and the platform ABI to Clang/GCC. See the
 [compiler architecture](docs/compiler/architecture.md) for the phase boundaries.
 
 ## Why Adamantium?
@@ -112,7 +113,7 @@ Explore complete projects in [`examples`](examples/README.md).
 ## Features
 
 - A written [language specification](docs/language/specification.md) covering the core syntax and semantics
-- Native Windows, Linux, and macOS x86-64 executables
+- Native Windows, Linux, and macOS code generation for x86-64 and ARM64
 - Static types with inference and Professional Mode with explicit declarations
 - Functions, classes, enums, traits, generics, lists, and optional values
 - `if`, exhaustive `match`, `for`, `while`, `until`, and `loop`
@@ -167,11 +168,12 @@ toolchain. On macOS, install NASM and the Xcode Command Line Tools.
 | Architecture | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | x86-64 | Supported | Supported | Supported |
-| ARM64 | Experimental backend and CI smoke tests | Experimental backend and CI smoke tests | Not implemented |
+| ARM64 | C11 backend; native CI added | C11 backend; native CI added | C11 backend; Apple Silicon CI added |
 
-Portable release archives currently target x86-64. The ARM64 LLVM backend is
-under development and is not yet a complete replacement for the x86-64 CLI
-pipeline. See [compilation targets](docs/TARGETS.md) for exact status.
+Portable release archives currently target x86-64. Native ARM64 source builds
+use the complete C11 language backend and require a platform C toolchain.
+Native ARM64 CI must pass before release validation; see
+[compilation targets](docs/TARGETS.md) for requirements.
 
 Linux x86-64 source builds support both glibc (`x86_64-unknown-linux-gnu`) and
 musl (`x86_64-unknown-linux-musl`). See the [musl build instructions](docs/TARGETS.md#linux-musl-source-builds).
@@ -235,7 +237,7 @@ of `try`, `panic`, and `warn`.
 - Adamantium is pre-1.0 and its advanced language and package APIs may change.
 - It has not completed an independent security audit and should not yet be used for security-critical production systems.
 - Portable releases are currently available only for x86-64.
-- ARM64 supports an experimental LLVM path and packaging smoke tests, but not the complete language and portable toolchain.
+- ARM64 has a complete typed-IR C11 backend; self-contained toolchain archives and 32-bit ARM/x86 targets are not provided.
 - Package checksums detect corrupted or mismatched assets but do not authenticate publishers; package signatures are still planned.
 - The standard library, package ecosystem, editor integrations, and debugger support are still developing.
 
@@ -261,3 +263,12 @@ experimental. The project has not completed an independent security audit.
 The best way to help is to run an example, report a focused issue, improve a
 diagnostic, or discuss a concrete language-design tradeoff. See
 [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md).
+
+### Portable code generation
+
+The full typed language now has a C11 backend for x86-64 and ARM64. Native ARM64
+builds use it by default; on x86-64 select `ADAMANTIUM_BACKEND=c`. For explicit
+cross-compilation use `adamantium build . --target aarch64-unknown-linux-gnu
+--emit object`. Linking for another target requires its runtime and SDK.
+See [targets and toolchain requirements](docs/TARGETS.md). 32-bit targets and
+self-contained ARM64 distributions are not yet provided.

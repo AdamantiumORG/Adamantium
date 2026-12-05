@@ -20,9 +20,9 @@ type checking -> canonical TypeId
         |
 HIR -> MIR -> target-independent IR
         |
-x86-64 NASM generation
+NASM (x86-64) or C11 (portable) generation
         |
-NASM and platform linker
+NASM or C compiler, then platform linker
         |
 native executable
 ```
@@ -49,15 +49,20 @@ place as the operator set grows.
 
 `adamantium-cli` currently owns the mature parser, semantic checker, and NASM generator while their public crate APIs are stabilized. The checker lowers parsed syntax into `adamantium_ir::typed::Program<Type, Value>`. `adamantium-ir` owns the target-independent control-flow, expression, class, package-call, and operator representation. It has no dependency on the parser or a native backend.
 
-The existing NASM generator consumes this shared typed IR. A future LLVM ARM64 generator can consume the same IR without translating parser syntax or depending on x86-64 register conventions.
+The NASM generator and the portable C11 generator consume this shared typed IR.
+The latter lives in `adamantium-codegen::portable` and does not depend on parser
+syntax, x86 registers or the host ABI. `adamantium-codegen::target` models
+architecture and operating system explicitly. The CLI owns tool invocation,
+embedded package inputs, runtime selection and linking. See
+[compilation targets](../TARGETS.md) for cross-compilation requirements.
 
 NASM was chosen for the first backend because its textual x86-64 output is easy
 to inspect, snapshot, and diagnose while language semantics are changing. It
 also makes stack layout, register selection, and Windows/System V calling
 conventions explicit. The linker remains a separate phase so code generation
-can be tested without producing an executable. LLVM support is being added for
-architectures where maintaining another complete instruction selector would
-slow development; both paths consume the same typed IR.
+can be tested without producing an executable. The portable path delegates instruction selection and platform calling
+conventions to Clang/GCC. The limited core-IR LLVM smoke emitter is separate
+from full typed-language code generation.
 
 ## Crate contracts
 
@@ -70,7 +75,7 @@ slow development; both paths consume the same typed IR.
 | `adamantium-mir` | typed HIR | explicit control-flow operations | HIR, canonical types |
 | `adamantium-lowering` | HIR or MIR | the next representation | HIR, MIR, IR |
 | `adamantium-ir` | lowered operations | target-independent backend IR | spans, canonical types |
-| `adamantium-codegen` | IR | target assembly | IR only |
+| `adamantium-codegen` | IR and optional WASM assets | assembly, C11 or core LLVM smoke IR | IR, canonical types |
 | `adamantium-fmt` | source text | deterministic formatted source | no semantic layer |
 | `adamantium-lsp` | JSON-RPC/LSP values | protocol capabilities and wire types | shared compiler APIs only |
 | `adamantium-stdlib` | typed host-service requests | values or structured errors | no compiler layer |

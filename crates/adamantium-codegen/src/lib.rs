@@ -1,5 +1,8 @@
 use std::fmt::Write;
 
+pub mod portable;
+pub mod target;
+
 pub fn emit(instructions: &[adamantium_ir::Instruction]) -> String {
     let mut assembly = String::new();
     for instruction in instructions {

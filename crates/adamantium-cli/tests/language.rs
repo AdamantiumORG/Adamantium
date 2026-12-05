@@ -3,6 +3,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, process::Command};
 
 #[test]
+fn portable_backend_runs_language_conformance_without_nasm() {
+    let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+        .env("ADAMANTIUM_BACKEND", "c")
+        .env("ADAMANTIUM_NASM", "adamantium-no-nasm-installed")
+        .args([
+            "test",
+            "language",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests"),
+            "--verbose",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 fn language_conformance_suite() {
     let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
@@ -49,11 +70,15 @@ fn optimization_levels_preserve_program_output() {
             "{level}: {}",
             String::from_utf8_lossy(&build.stderr)
         );
-        let assembly = fs::read_to_string(root.join("target").join(format!("{name}.asm"))).unwrap();
-        assert_eq!(
-            assembly.contains("ad_fun_deadfunc:"),
-            !matches!(level, "-O2" | "-Os")
-        );
+        if cfg!(target_arch = "x86_64") && std::env::var("ADAMANTIUM_BACKEND").as_deref() != Ok("c")
+        {
+            let assembly =
+                fs::read_to_string(root.join("target").join(format!("{name}.asm"))).unwrap();
+            assert_eq!(
+                assembly.contains("ad_fun_deadfunc:"),
+                !matches!(level, "-O2" | "-Os")
+            );
+        }
         let executable = root.join("target").join(if cfg!(windows) {
             format!("{name}.exe")
         } else {

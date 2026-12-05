@@ -224,13 +224,25 @@ fn doctor_reports_tools_and_invalid_project_configuration() {
     let output = adamantium()
         .args(["doctor", root.to_str().unwrap()])
         .env("ADAMANTIUM_NASM", "adamantium-doctor-missing-nasm")
+        .env("ADAMANTIUM_CC", "adamantium-doctor-missing-cc")
         .env("ADAMANTIUM_LINKER", "adamantium-doctor-missing-linker")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Adamantium doctor"), "{stdout}");
-    assert!(stdout.contains("[error] NASM:"), "{stdout}");
+    assert!(
+        stdout.contains(
+            if cfg!(target_arch = "x86_64")
+                && std::env::var("ADAMANTIUM_BACKEND").as_deref() != Ok("c")
+            {
+                "[error] NASM:"
+            } else {
+                "[error] C compiler:"
+            }
+        ),
+        "{stdout}"
+    );
     assert!(stdout.contains("[error] linker:"), "{stdout}");
     assert!(
         stdout.contains("project or package configuration"),

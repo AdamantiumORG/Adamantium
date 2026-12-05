@@ -54,7 +54,7 @@ jobs:
           if-no-files-found: error
 
   native:
-    name: Native LLVM (${{ matrix.target }})
+    name: Native language and LLVM (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -67,6 +67,7 @@ jobs:
           - runner: ubuntu-26.04-arm
             target: aarch64-unknown-linux-gnu
             executable: arm64-smoke
+
     steps:
       - uses: actions/checkout@v6
         with:
@@ -76,6 +77,8 @@ jobs:
         run: cargo test --locked -p adamantium-codegen -p adamantium-linker -p adamantium-stdlib
       - name: Build the native ARM64 CLI and embedded runtime
         run: cargo build --locked --release -p adamantium-cli
+      - name: Compile and run the complete language on native ARM64
+        run: cargo test --locked -p adamantium-cli --test language --test portable
       - name: Emit LLVM ARM64 module
         run: cargo run --locked -p adamantium-codegen --example arm64-smoke -- ${{ matrix.target }} arm64-smoke.ll
       - name: Build native ARM64 executable
@@ -99,3 +102,17 @@ jobs:
           name: adamantium-${{ matrix.target }}-packaging-smoke
           path: dist/adamantium-${{ matrix.target }}-packaging-smoke.zip
           if-no-files-found: error
+
+  apple-silicon:
+    name: Native language on Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify native architecture
+        run: test "$(uname -m)" = "arm64"
+      - name: Compile and run the complete language without NASM
+        run: cargo test --locked -p adamantium-cli --test language --test portable

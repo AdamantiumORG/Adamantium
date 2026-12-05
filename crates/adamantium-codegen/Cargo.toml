@@ -6,3 +6,4 @@ license-file = "../../LICENSE.md"
 
 [dependencies]
 adamantium-ir = { path = "../adamantium-ir" }
+adamantium-types = { path = "../adamantium-types" }
