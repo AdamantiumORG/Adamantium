@@ -10,8 +10,14 @@ type Expression = typed::Expression<Type, Value>;
 type Kind = typed::ExpressionKind<Type, Value>;
 type Statement = typed::Statement<Type, Value>;
 
-const HEADER: &str = r#"#include <stdint.h>
-#include <stddef.h>
+// Clang/GCC target-defined types keep object emission independent of libc
+// headers and SDKs, including when compiling for a different OS or ABI.
+const HEADER: &str = r#"typedef __UINT64_TYPE__ uint64_t;
+typedef __UINT32_TYPE__ uint32_t;
+typedef __INT32_TYPE__ int32_t;
+typedef __UINTPTR_TYPE__ uintptr_t;
+typedef __SIZE_TYPE__ size_t;
+#define UINT64_C(value) __UINT64_C(value)
 extern void *memset(void*,int,size_t);
 typedef struct { uint64_t lo, hi; } V;
 typedef struct { V a,b,c,output; uint32_t operation,ty,from,line; } Request;
