@@ -1,0 +1,8 @@
+pack std/io;
+use std/io:[read,write,writeln];
+
+fun main() {
+    var name = read("Your name: ");
+    write("Hello, ");
+    writeln(name);
+}

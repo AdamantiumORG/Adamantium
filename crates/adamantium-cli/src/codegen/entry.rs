@@ -114,6 +114,7 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
             ("ad_gc_collect", "ad_linux_gc_collect"),
             ("ad_evaluate", "ad_linux_evaluate"),
             ("ad_print", "ad_linux_print"),
+            ("ad_input", "ad_linux_input"),
             ("ad_message", "ad_linux_message"),
             ("ad_object_new", "ad_linux_object_new"),
             ("ad_object_clone", "ad_linux_object_clone"),

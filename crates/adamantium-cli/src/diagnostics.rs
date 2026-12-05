@@ -342,6 +342,7 @@ pub fn warnings(program: &Program) -> Vec<String> {
         if function.owner.is_none()
             && !reached.contains(function.name.as_str())
             && !function.name.starts_with('_')
+            && !function.name.starts_with("admod__std__io__")
         {
             warnings.push(function.position.error(format!(
                 "warning[W003]: unused function '{}' (not reachable from main)",

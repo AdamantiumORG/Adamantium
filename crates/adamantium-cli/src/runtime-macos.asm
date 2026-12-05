@@ -4,6 +4,7 @@ default rel
 global _main
 extern _ad_exit
 extern _ad_evaluate
+extern _ad_input
 extern _ad_print
 extern _ad_message
 extern _ad_object_new
@@ -147,3 +148,11 @@ ad_linux_gc_leave:
 
 ad_linux_gc_collect:
     jmp _ad_gc_collect
+
+ad_linux_input:
+    sub rsp, 8
+    mov rdi, rcx
+    mov rsi, rdx
+    call _ad_input
+    add rsp, 8
+    ret

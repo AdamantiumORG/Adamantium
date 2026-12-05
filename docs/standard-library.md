@@ -15,6 +15,7 @@ rules and include tests on every supported host.
 
 | Module | Contract |
 | --- | --- |
+| `io` | UTF-8 console line input and flushed text output |
 | `collections` | Search, reverse, and sort collection values without changing the input |
 | `time` | Unix time in milliseconds, monotonic elapsed time, and sleeping |
 | `random` | Process-seeded random values, deterministic seeding, and half-open ranges |
@@ -34,6 +35,7 @@ language-style names, but must preserve these arguments, results, and effects.
 
 | Module | Operations |
 | --- | --- |
+| `io` | `read_line`, `read_line_from(reader)`, `write(text)`, `writeln(text)`, `write_to(writer, text, newline)` |
 | `collections` | `contains`, `index_of`, `reversed`, `sorted` |
 | `time` | `unix_milliseconds`, `sleep_milliseconds`, `Stopwatch.start`, `Stopwatch.elapsed_milliseconds` |
 | `random` | `seed`, `next_u64`, `range(start, end)` |
@@ -49,6 +51,38 @@ language-style names, but must preserve these arguments, results, and effects.
 Collection transformations return new values and do not modify their input.
 `process.Command` executes the program directly without a shell. `Task.join`
 can be called once and converts a worker panic into a standard-library error.
+
+## Console input and output
+
+`input()` is a built-in function returning a `string`. `input("Name: ")`
+prints and flushes a prompt before reading. Both forms read one UTF-8 line
+from standard input, including redirected or piped input. They remove LF or
+CRLF, preserve other whitespace, and return `""` at EOF. Invalid UTF-8 and
+I/O failures are recoverable runtime errors (`R005`) that can be handled with
+`try`.
+
+The bundled `std/io` language module needs no package installation:
+
+```adamantium
+pack std/io;
+use std/io:[read_line,read,write,writeln];
+
+fun main() {
+    var name = read("Your name: ");
+    write("Hello, ");
+    writeln(name);
+}
+```
+
+`read_line()` is equivalent to `input()`; `read(prompt:string)` is equivalent
+to `input(prompt)`. `write(text:string)` writes without a newline and
+`writeln(text:string)` appends CRLF, matching `print.newline`. Both flush
+standard output immediately. Qualified calls such as `std/io:read_line()`
+are also supported after `pack std/io;`. These bindings work with both NASM
+and portable C backends.
+
+The Rust `adamantium_stdlib::io` module provides the same line and output
+contracts, including stream-based helpers for embedding and testing.
 
 ## Networking example
 

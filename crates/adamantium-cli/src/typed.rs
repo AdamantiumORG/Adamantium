@@ -313,6 +313,29 @@ impl Checker<'_> {
             kind: Kind::MethodCall(function, Box::new(object), vec![argument]),
         })
     }
+    fn call_expression(&mut self, call: &syntax::Call) -> Result<Expression, String> {
+        if call.name == "input" && !self.signatures.contains_key("input") {
+            let prompt = match call.arguments.first() {
+                Some(prompt) => self.expression(prompt, Some(Type::String))?,
+                None => Expression {
+                    ty: Type::String,
+                    kind: Kind::String(Vec::new()),
+                },
+            };
+            return Ok(Expression {
+                ty: Type::String,
+                kind: Kind::Call("$input".into(), vec![prompt]),
+            });
+        }
+        let signature = self.signatures.get(&call.name).ok_or("unknown function")?;
+        let parameters = signature.parameters.clone();
+        let ty = signature.result;
+        let arguments = self.arguments(&call.arguments, &parameters)?;
+        Ok(Expression {
+            ty,
+            kind: Kind::Call(call.name.clone(), arguments),
+        })
+    }
     fn arguments(
         &mut self,
         arguments: &[Expr],
@@ -339,7 +362,11 @@ impl Checker<'_> {
             Expr::Variable(slot) => self.types[*slot],
             Expr::Annotated(_, ty) => Some(*ty),
             Expr::Cast(_, ty, _) => Some(*ty),
-            Expr::Call(call) => self.signatures.get(&call.name).map(|s| s.result),
+            Expr::Call(call) => self
+                .signatures
+                .get(&call.name)
+                .map(|s| s.result)
+                .or_else(|| (call.name == "input").then_some(Type::String)),
             Expr::Decimal(_) => Some(Type::F64),
             Expr::String(_) => Some(Type::String),
             Expr::Bool(_) => Some(Type::Bool),
@@ -564,16 +591,7 @@ impl Checker<'_> {
                 self.convert(value, *ty)
                     .map_err(|error| position.error(error))?
             }
-            Expr::Call(call) => {
-                let signature = self.signatures.get(&call.name).ok_or("unknown function")?;
-                let parameters = signature.parameters.clone();
-                let result_ty = signature.result;
-                let arguments = self.arguments(&call.arguments, &parameters)?;
-                Expression {
-                    ty: result_ty,
-                    kind: Kind::Call(call.name.clone(), arguments),
-                }
-            }
+            Expr::Call(call) => self.call_expression(call)?,
             Expr::Field(object, field_name, position) => {
                 let mut object = self.expression(object, None)?;
                 if object.ty == Type::String && field_name == "length" {
@@ -954,14 +972,7 @@ impl Checker<'_> {
                     })
                     .transpose()?,
             ),
-            Statement::Call(call) => {
-                let signature = &self.signatures[&call.name];
-                let arguments = self.arguments(&call.arguments, &signature.parameters)?;
-                Instruction::Call(Expression {
-                    ty: signature.result,
-                    kind: Kind::Call(call.name.clone(), arguments),
-                })
-            }
+            Statement::Call(call) => Instruction::Call(self.call_expression(call)?),
             Statement::SetField(object, field_name, value) => {
                 let object = self.expression(object, None)?;
                 let Type::Class(id) = object.ty else {

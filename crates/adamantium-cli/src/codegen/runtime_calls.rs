@@ -23,6 +23,15 @@ impl Generator {
     }
 
     pub(super) fn call(&mut self, name: &str, arguments: &[Expression]) {
+        if name == "$input" {
+            self.expression(&arguments[0]);
+            let prompt = self.save();
+            let output = self.reserve(1);
+            let error = self.error_target().to_string();
+            self.emit(format!("    lea rcx, {}\n    lea rdx, {}\n    call ad_input\n    test eax, eax\n    jnz {error}", memory(prompt, 0), memory(output, 0)));
+            self.load(output);
+            return;
+        }
         if let Some(function) = self.package_functions.get(name).cloned() {
             self.package_call(&function, arguments);
             return;

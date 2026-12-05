@@ -1,0 +1,5 @@
+// Standard console I/O. Output is flushed after every write.
+pub fun read_line() result:string { result = input(); }
+pub fun read(prompt:string) result:string { result = input(prompt); }
+pub fun write(text:string) result:None { print.sameline(text); }
+pub fun writeln(text:string) result:None { print.newline(text); }

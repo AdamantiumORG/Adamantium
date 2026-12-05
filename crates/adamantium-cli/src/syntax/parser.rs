@@ -2290,6 +2290,15 @@ pub fn parse_modules_with_mode(
     files: &[(String, String)],
     professional: bool,
 ) -> Result<Program, String> {
+    if !files.iter().any(|(name, _)| name == "std/io")
+        && files.iter().any(|(_, source)| {
+            module_dependencies(source).is_ok_and(|deps| deps.iter().any(|name| name == "std/io"))
+        })
+    {
+        let mut files = files.to_vec();
+        files.push(("std/io".into(), include_str!("../stdlib/io.ad").into()));
+        return parse_modules_with_mode(&files, professional);
+    }
     let mut token_files = Vec::new();
     let mut exports = HashMap::new();
     for (module, source) in files {
@@ -2853,10 +2862,14 @@ fn validate_expr(expr: &Expr, signatures: &HashMap<String, (usize, usize)>) -> R
     }
 }
 fn validate_call(call: &Call, signatures: &HashMap<String, (usize, usize)>) -> Result<(), String> {
-    let (required, total) = signatures.get(&call.name).ok_or_else(|| {
-        call.position
-            .error(format!("function '{}' is not declared", call.name))
-    })?;
+    let builtin = (call.name == "input").then_some((0, 1));
+    let (required, total) = signatures
+        .get(&call.name)
+        .or(builtin.as_ref())
+        .ok_or_else(|| {
+            call.position
+                .error(format!("function '{}' is not declared", call.name))
+        })?;
     if call.name == "main" {
         return Err(call.position.error("main cannot be called as a function"));
     }

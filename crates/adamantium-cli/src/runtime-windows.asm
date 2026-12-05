@@ -5,6 +5,7 @@ global main
 extern SetConsoleOutputCP
 extern ad_exit
 extern ad_evaluate
+extern ad_input
 extern ad_print
 extern ad_message
 extern ad_object_new

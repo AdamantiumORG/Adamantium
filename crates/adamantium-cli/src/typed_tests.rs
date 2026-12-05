@@ -698,3 +698,24 @@ fn offsets_preserve_types_and_reject_unsafe_uses() {
         );
     }
 }
+
+#[test]
+fn checks_console_input_and_standard_io_bindings() {
+    checked(
+        r#"fun main() { var a=input(); var b=input("Prompt: "); print.newline(a+b); input(); }"#,
+    )
+    .unwrap();
+    for source in [
+        r#"fun main() { var a=input(42); }"#,
+        r#"fun main() { var a=input("x", "y"); }"#,
+        r#"fun main() { var a=1; a=input(); }"#,
+    ] {
+        assert!(checked(source).is_err(), "accepted {source}");
+    }
+    let files = vec![(String::new(), r#"pack std/io; use std/io:[read_line,read,write,writeln]; fun main() { var a=read_line(); var b=read("Name: "); write(a); writeln(b); }"#.into())];
+    check(&syntax::parse_modules(&files).unwrap()).unwrap();
+    checked(
+        "fun input() result:int { result=42; } fun main() { var n=input(); print.newline(n+1); }",
+    )
+    .unwrap();
+}

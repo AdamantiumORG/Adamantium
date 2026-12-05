@@ -23,6 +23,7 @@ _Static_assert(sizeof(Request) == 80, "runtime Request ABI");
 _Static_assert(sizeof(Spec) == 24, "runtime ArgumentSpec ABI");
 _Static_assert(sizeof(Package) == 224, "runtime PackageCall ABI");
 extern uint32_t ad_evaluate(Request*);
+extern uint32_t ad_input(const V*,V*);
 extern uint32_t ad_print(const V*,uint32_t,uint32_t);
 extern void ad_message(const V*,size_t,uint32_t);
 extern V *ad_object_new(size_t);
@@ -228,6 +229,12 @@ impl Generator<'_> {
         arguments: &[Expression],
         receiver: Option<usize>,
     ) -> Result<usize, String> {
+        if name == "$input" {
+            let prompt = self.expression(&arguments[0])?;
+            let output = self.save("(V){0,0}");
+            self.check(format!("ad_input(&s[{prompt}],&s[{output}])"));
+            return Ok(output);
+        }
         let mut slots = receiver.into_iter().collect::<Vec<_>>();
         for argument in arguments {
             let slot = self.expression(argument)?;

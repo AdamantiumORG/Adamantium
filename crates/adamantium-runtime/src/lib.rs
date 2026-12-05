@@ -497,6 +497,39 @@ pub unsafe extern "C" fn ad_evaluate(request: *mut Request) -> u32 {
     }
 }
 
+/// Read one UTF-8 line, removing LF or CRLF. EOF returns an empty string.
+///
+/// # Safety
+/// `prompt` must point to a valid string Value and `output` to writable Value memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_input(prompt: *const Value, output: *mut Value) -> u32 {
+    let Some(output) = (unsafe { output.as_mut() }) else {
+        return 1;
+    };
+    *output = Value::default();
+    let result = (|| {
+        if unsafe { ad_print(prompt, Type::String.id(), 0) } != 0 {
+            return Err(std::io::Error::other("could not write input prompt"));
+        }
+        adamantium_stdlib::io::read_line().map_err(std::io::Error::other)
+    })();
+    match result {
+        Ok(line) => {
+            *output = types::managed_string(line.into_bytes().into_boxed_slice());
+            0
+        }
+        Err(error) => {
+            report_error(RuntimeError {
+                kind: RuntimeErrorKind::Recoverable,
+                code: "R005",
+                message: format!("could not read input: {error}"),
+                line: None,
+            });
+            2
+        }
+    }
+}
+
 /// # Safety
 /// `value` must point to an initialized Value. String pointers must reference
 /// `hi` readable UTF-8 bytes for the duration of this call.

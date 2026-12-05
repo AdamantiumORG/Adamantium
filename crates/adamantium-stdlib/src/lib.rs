@@ -7,6 +7,7 @@ pub mod asynchronous;
 pub mod collections;
 pub mod environment;
 pub mod filesystem;
+pub mod io;
 pub mod json;
 pub mod math;
 pub mod network;

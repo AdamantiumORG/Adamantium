@@ -16,3 +16,17 @@ alias with `pack`, for example `pack LocalPackage;`. They use the same
 `use LocalPackage:function;` imports and qualified calls as installed
 packages. A local WASM file requires a companion `.toml` manifest describing
 its function ABI.
+
+The compiler bundles console I/O as `std/io`; no installation is needed:
+
+```adamantium
+pack std/io;
+use std/io:[read,writeln];
+
+fun main() {
+    var name = read("Your name: ");
+    writeln("Hello, " + name);
+}
+```
+
+See [console I/O](../standard-library.md#console-input-and-output) for its API.

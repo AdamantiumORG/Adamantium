@@ -1906,7 +1906,9 @@ fn load_modules(
             .map(|modules| {
                 modules
                     .into_iter()
-                    .filter(|module| !local_packages.contains(module.as_str()))
+                    .filter(|module| {
+                        module != "std/io" && !local_packages.contains(module.as_str())
+                    })
                     .collect()
             })
             .map_err(|error| error.to_string())

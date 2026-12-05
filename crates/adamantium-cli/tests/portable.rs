@@ -26,7 +26,7 @@ impl Drop for Project {
 fn cross_compiles_language_to_each_target_object_format() {
     let project = Project::new(
         "objects",
-        "fun twice(a:int) r:int { r=a*2; } fun main() { var items=List[2,3]; for item in items { print.newline(twice(item)); } }",
+        r#"fun twice(a:int) r:int { r=a*2; } fun main() { var text=input("Name: "); print.newline(text); var items=List[2,3]; for item in items { print.newline(twice(item)); } }"#,
     );
     for (triple, extension, magic, machine_offset, machine) in [
         (
@@ -348,4 +348,122 @@ fn cross_linking_requires_a_target_runtime_instead_of_using_the_host_runtime() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn console_input_and_std_io_run_on_both_backends() {
+    use std::{io::Write, process::Stdio};
+    let project = Project::new(
+        "console-input",
+        r#"
+pack std/io;
+use std/io:[read_line,read,write,writeln];
+fun main() {
+    var first=input("Name: ");
+    var second=read_line();
+    var third=read("Next: ");
+    write(first);
+    writeln(second);
+    print.newline(third);
+    print.newline(input());
+    print.newline(input());
+}
+"#,
+    );
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .arg("build")
+                .arg(&project.0)
+                .arg(level)
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let mut child = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all("Żółw  \r\n\nhello\nlast".as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                "Name: Next: Żółw  \r\nhello\r\nlast\r\n\r\n",
+                "{backend} {level}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn input_errors_can_be_handled_with_try() {
+    use std::{io::Write, process::Stdio};
+    let project = Project::new(
+        "console-errors",
+        r#"fun main() {
+        var error=try { var line=input(); };
+        if error != None { print.newline("caught"); }
+        print.newline("done");
+    }"#,
+    );
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+            .arg("build")
+            .arg(&project.0)
+            .env("ADAMANTIUM_BACKEND", backend)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let mut child = Command::new(project.0.join(if cfg!(windows) {
+            "target/Portable.exe"
+        } else {
+            "target/Portable"
+        }))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+        child.stdin.take().unwrap().write_all(b"\xff\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"caught\r\ndone\r\n", "{backend}");
+        assert!(output.stderr.is_empty());
+    }
 }
