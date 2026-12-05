@@ -22,6 +22,7 @@ adamantium-testing = { path = "../adamantium-testing" }
 adamantium-types = { path = "../adamantium-types" }
 adamantium-wasm = { path = "../adamantium-wasm" }
 toml.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 wat.workspace = true

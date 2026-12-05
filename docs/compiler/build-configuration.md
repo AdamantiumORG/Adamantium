@@ -1,0 +1,97 @@
+# Build configuration
+
+`adamantium build [PROJECT_DIRECTORY]` reads the optional `Adamantium.toml` in the project directory. When the directory is omitted, the command uses the current directory. Only the `build` subcommand loads this file. `adamantium run` and the bare-path command `adamantium PROJECT_DIRECTORY` retain their existing defaults and optimization flags. These profiles configure compiled Adamantium programs. The Cargo profiles in the compiler workspace control how Rust builds the compiler itself.
+
+## Profiles and precedence
+
+| Built-in profile | Settings |
+| --- | --- |
+| `default` | `-O1` |
+| `debug` | `-O0` and debug information for generated code |
+| `release` | `-O2`, with symbol stripping enabled by default on Linux hosts |
+| `performance` | Inherits `release`, uses the C backend and requests `-O3` |
+| `size` | Inherits `release` and uses `-Os` |
+| `fast-build` | `-O1` and NASM object caching |
+| `ultra` | Inherits `performance` and tunes the C compiler for the host CPU |
+| `native` | C backend at `-O2`, tuned for the host CPU |
+| `portable` | C backend at `-O2` with generic CPU settings |
+| `benchmark` | `-O2` and build timings |
+| `safe` | `-O1`, with RELRO, immediate binding and a non-executable stack on Linux hosts, or debug information on other hosts |
+
+`--profile` selects the profile first, followed by `[build].profile` and then `default`. The compiler applies its base defaults, the selected profile from parent to child, the top-level configuration tables, and finally CLI overrides. A `[profile.NAME]` table extends a built-in of the same name or defines a new profile with an optional `inherits` parent. Unknown fields, missing parents, and inheritance cycles produce configuration errors, including in unselected profiles.
+
+The built-in defaults depend on the compiler host. When building for a non-Linux target from a Linux host, set `[linker].strip = false` for `release`, `performance`, `size`, or `ultra`. With `safe`, set `relro = false` and `immediate-binding = false` in `[linker]` and `nx = false` in `[security]`. Enabled hardening flags, symbol stripping, and custom linker arguments require a Linux target.
+
+```toml
+[build]
+profile = "development"
+backend = "auto"
+timings = true
+
+[profile.development]
+inherits = "debug"
+opt-level = 1
+
+[target]
+target-cpu = "generic"
+
+[diagnostics]
+emit = "executable"
+```
+
+## Configuration fields
+
+| Table | Supported settings |
+| --- | --- |
+| `[build]` | `profile`, `target`, `backend` (`auto`, `nasm`, `c`), `timings`, and `incremental` |
+| `[profile.NAME]` | `inherits`, `opt-level`, `inlining`, `peephole`, `backend`, `target-cpu`, `debug`, `incremental`, `timings`, `strip`, `relro`, `immediate-binding`, and `nx` |
+| `[target]` | `target-cpu` (`generic` or `native`). The fixed target properties are `pointer-width = 64` and `endianness = "little"`. |
+| `[linker]` | Linux linking supports `mode` (`auto`, `gnu`, `lld`, `mold`), `static`, `dynamic`, `dead-sections`, `strip`, `relro`, `immediate-binding`, and driver arguments as an array of strings in `args`. Static and dynamic requests are mutually exclusive. |
+| `[security]` | Linux supports `nx`. Overflow and bounds checks stay enabled. |
+| `[diagnostics]` | `debug` requests debug information for generated code. `emit` selects `assembly`, `c`, `object`, or `executable`. Generated source files are retained. |
+
+`opt-level` accepts integers `0` through `3` and strings `"0"`, `"1"`, `"2"`, `"3"`, `"s"`, and `"z"`. Resolved configuration prints the level as a string.
+
+The optimization level sets the defaults for `inlining` and `peephole`. Set `inlining` to a boolean to control Adamantium's inliner for eligible parameterless functions that return no value. `inlining = false` also passes `-fno-inline` to the C compiler. `inlining = true` requires an optimization level above `0`. Set `peephole` to a boolean to control NASM assembly cleanup. `peephole = true` requires the NASM backend.
+
+`auto` linker mode lets the toolchain choose the linker. The named Linux modes require `ld.bfd`, `ld.lld`, or `mold` on `PATH` and a compatible compiler driver. Debug information describes the generated code. Stripping can remove debug information from the executable.
+
+The musl runtime requires static linking. A nonempty `[linker].args` requires `mode = "auto"` and all of `strip`, `static`, `dynamic`, `dead-sections`, `relro`, `immediate-binding`, and `nx` to be disabled, including flags inherited from the active profile.
+
+The compiler accepts fixed compatibility values such as `lto = "off"`, `codegen-units = 1`, `jobs = 1` or `"auto"`, and `panic = "abort"`. It rejects active requests for LTO, multiple code generation units, parallel compilation, explicit SIMD features, vectorization, PIE/PIC, sanitizers, coverage, and IR or LLVM output. Constant folding, constant propagation, and dead-code elimination remain coupled to the optimization level. The compiler rejects individual overrides for those passes.
+
+## Command-line options
+
+| Option | Effect |
+| --- | --- |
+| `--profile NAME` | Select a built-in or custom profile. |
+| `--opt-level LEVEL` | Select `0`, `1`, `2`, `3`, `s`, or `z`. The corresponding shorthand flags are `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, and `-Oz`. |
+| `--target TRIPLE` | Select a supported target triple or `native` for the host. |
+| `--target-cpu CPU` | Select `generic` or `native`. Native CPU tuning requires C and the host target. |
+| `--linker MODE` | Select the linker mode. |
+| `--lto off` | Explicitly leave LTO disabled. |
+| `--emit FORMAT` | Select `assembly` (NASM), `c` (C backend), `object`, or `executable` (default). |
+| `--print-config` | Print resolved settings without compiling. |
+| `--explain-optimizations` | Report the selected optimizer passes without compiling. |
+| `--timings` | Report elapsed build time and any NASM object cache hits. |
+
+```sh
+adamantium build . --profile debug --print-config
+adamantium build . --profile portable -Oz --explain-optimizations
+adamantium build . --profile fast-build --timings
+adamantium build . --target aarch64-unknown-linux-gnu --emit object
+```
+
+Adamantium's own passes treat `-O3` like `-O2` and `-Oz` like `-Os`. The C backend forwards the requested level to the C compiler. NASM builds warn when either alias is used. See [Optimization levels](optimizations.md) for the pass behavior.
+
+## Targets and objects
+
+The supported triples use either `x86_64` or `aarch64` with one of `pc-windows-msvc`, `unknown-linux-gnu`, `unknown-linux-musl`, or `apple-darwin`. For native builds, the automatic backend defaults to NASM on x86-64 and C on ARM64. `ADAMANTIUM_BACKEND` can select the backend when the automatic host path applies. NASM is limited to host x86-64. An explicit triple or `--emit c` requires `backend = "c"` or `"auto"`. With `target-cpu = "generic"`, the C compiler receives `-march=x86-64` or `-march=armv8-a` for the selected architecture.
+
+Explicit targets write artifacts under `target/<triple>/`. On the host, CLI requests for `--emit c`, `--emit object`, or `--emit executable` also use the target-specific C path and write to `target/<host-triple>/`, unless the build explicitly selects `backend = "nasm"`. `--emit assembly` requires native NASM and writes to `target/`. Other native builds also write under `target/`.
+
+The explicit target path uses Clang by default. Set `ADAMANTIUM_CC` to select a compatible driver and `ADAMANTIUM_SYSROOT` if the target toolchain needs a sysroot. To link a foreign executable, set `ADAMANTIUM_RUNTIME` to a static runtime library built for that target and `ADAMANTIUM_RUNTIME_LIBS` to its native linker flags (an empty string is allowed). Use `--emit object` to stop before linking.
+
+`incremental = true` can reuse a NASM object under `target/`. Setting either `NASMENV` or `ADAMANTIUM_NASM` disables the cache. A hit requires matching generated assembly, resolved configuration, assembler invocation, compiler and assembler binaries, environment, and cached object contents. Every build still runs the frontend and regenerates backend source. Executable builds always link. C objects and frontend IR are uncached.
+
+The `build` command, native builds from `run` and the bare-path command, and `clean` share `.adamantium-build-lock` at the project root. If an interruption leaves the lock behind, remove it only after confirming the interrupted command has stopped.
