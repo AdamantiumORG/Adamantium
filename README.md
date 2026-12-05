@@ -173,6 +173,9 @@ Portable release archives currently target x86-64. The ARM64 LLVM backend is
 under development and is not yet a complete replacement for the x86-64 CLI
 pipeline. See [compilation targets](docs/TARGETS.md) for exact status.
 
+Linux x86-64 source builds support both glibc (`x86_64-unknown-linux-gnu`) and
+musl (`x86_64-unknown-linux-musl`). See the [musl build instructions](docs/TARGETS.md#linux-musl-source-builds).
+
 ## Quick start
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/AdamantiumORG/Adamantium?quickstart=1)

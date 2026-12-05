@@ -14,6 +14,7 @@ fn main() {
         target.as_str(),
         "x86_64-pc-windows-msvc"
             | "x86_64-unknown-linux-gnu"
+            | "x86_64-unknown-linux-musl"
             | "x86_64-apple-darwin"
             | "aarch64-pc-windows-msvc"
             | "aarch64-unknown-linux-gnu"
@@ -44,6 +45,21 @@ fn main() {
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "runtime build failed:\n{stderr}");
     let libraries = libraries.expect("rustc did not report runtime system libraries");
+    let libraries = if target.ends_with("-musl") {
+        libraries
+            .split_whitespace()
+            .map(|name| {
+                if name == "-lunwind" {
+                    "libunwind.a"
+                } else {
+                    name
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        libraries
+    };
     let library = if target.ends_with("pc-windows-msvc") {
         "adamantium_runtime.lib"
     } else {
@@ -60,12 +76,27 @@ fn main() {
 
 fn embed_auxiliary_libraries(out: &Path, libraries: &str, target: &str) {
     let mut bundle = Vec::new();
-    for name in libraries
-        .split_whitespace()
-        .filter(|name| name.starts_with("windows.") && name.ends_with(".lib"))
-    {
-        let path = find_cargo_registry_file(name, target)
-            .unwrap_or_else(|| panic!("could not find Rust runtime import library {name}"));
+    for name in libraries.split_whitespace().filter(|name| {
+        (name.starts_with("windows.") && name.ends_with(".lib")) || *name == "libunwind.a"
+    }) {
+        let path = if name == "libunwind.a" {
+            let result = Command::new(env::var_os("RUSTC").unwrap())
+                .args(["--print", "target-libdir", "--target", target])
+                .output()
+                .expect("could not find Rust target libraries");
+            assert!(
+                result.status.success(),
+                "could not find Rust target libraries"
+            );
+            Some(
+                PathBuf::from(String::from_utf8(result.stdout).unwrap().trim())
+                    .join("self-contained")
+                    .join(name),
+            )
+        } else {
+            find_cargo_registry_file(name, target)
+        }
+        .unwrap_or_else(|| panic!("could not find Rust runtime import library {name}"));
         let bytes = fs::read(path).unwrap();
         let name = name.as_bytes();
         bundle.extend_from_slice(&(name.len() as u32).to_le_bytes());

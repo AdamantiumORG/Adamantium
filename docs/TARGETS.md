@@ -6,6 +6,7 @@
 | --- | --- | --- | --- | --- |
 | `x86_64-pc-windows-msvc` | COFF (`win64`) | Windows x64 for runtime calls | MSVC `link.exe` | Supported |
 | `x86_64-unknown-linux-gnu` | ELF64 | System V AMD64 for runtime calls | `cc` or bundled Zig | Supported |
+| `x86_64-unknown-linux-musl` | ELF64 | System V AMD64 for runtime calls | musl `cc`, `musl-gcc`, or bundled Zig | Supported |
 | `x86_64-apple-darwin` | Mach-O 64 | System V AMD64 for runtime calls | Apple `cc` | Supported |
 
 The macOS backend emits NASM `macho64` objects, uses Mach-O external symbol
@@ -61,6 +62,22 @@ option. Until that option exists, the compiler builds programs for its host
 operating system and x86-64 architecture.
 
 ## Portable Linux distribution
+
+### Linux musl source builds
+
+Build the musl CLI with NASM and a musl C toolchain installed:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
+  cargo build --locked --release -p adamantium-cli --target x86_64-unknown-linux-musl
+ADAMANTIUM_LINKER=musl-gcc target/x86_64-unknown-linux-musl/release/adamantium run
+```
+
+On a native musl system (for example Alpine), the default `cc` can be used.
+The musl CLI embeds a musl runtime and links generated programs statically.
+The GNU CLI continues to use glibc; libc selection follows the CLI build target
+and cannot be changed through `ADAMANTIUM_LINKER` alone.
 
 `linux_portable_x86_64.zip` contains the Adamantium CLI, NASM, and Zig's linker
 toolchain. The CLI discovers both tools relative to its own executable. The

@@ -1851,6 +1851,7 @@ fn load_modules(
 fn link(target: &Path, _name: &str, obj: &Path, runtime: &Path, exe: &Path) -> Result<(), String> {
     if cfg!(target_os = "linux") {
         let libraries = include_str!(concat!(env!("OUT_DIR"), "/runtime-libraries.txt"));
+        let auxiliary = extract_runtime_auxiliary_libraries(target)?;
         let configured = env::var_os("ADAMANTIUM_LINKER");
         let bundled = portable_tools_directory()
             .map(|tools| tools.join("zig/zig"))
@@ -1863,10 +1864,25 @@ fn link(target: &Path, _name: &str, obj: &Path, runtime: &Path, exe: &Path) -> R
         );
         if use_bundled_zig {
             command.arg("cc");
+            if cfg!(target_env = "musl") {
+                command.args(["-target", "x86_64-linux-musl"]);
+            }
+        }
+        if cfg!(target_env = "musl") {
+            command.arg("-static");
         }
         command.arg("-no-pie").arg(obj).arg(runtime);
         command
-            .args(runtime_linker_arguments(libraries))
+            .args(
+                runtime_linker_arguments(libraries)
+                    .into_iter()
+                    .map(|library| {
+                        auxiliary
+                            .iter()
+                            .find(|path| path.file_name().is_some_and(|name| name == library))
+                            .map_or_else(|| OsString::from(library), |path| path.as_os_str().into())
+                    }),
+            )
             .arg("-o")
             .arg(exe);
         return execute(&mut command, "Linux C linker");

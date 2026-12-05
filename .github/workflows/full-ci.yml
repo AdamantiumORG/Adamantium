@@ -57,3 +57,24 @@ jobs:
         run: cargo test --locked --release --workspace --all-targets
       - name: Test native Linux programs with the optimized compiler
         run: cargo test --locked --release -p adamantium-cli --test native_linux -- --ignored
+
+  musl-tests:
+    name: Native Linux musl tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      ADAMANTIUM_LINKER: musl-gcc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install native toolchain
+        run: sudo apt-get update && sudo apt-get install --yes nasm musl-tools
+      - name: Test musl CLI
+        run: cargo test --locked -p adamantium-cli --target x86_64-unknown-linux-musl
+      - name: Build and run native musl programs
+        run: cargo test --locked -p adamantium-cli --target x86_64-unknown-linux-musl --test native_linux -- --ignored
