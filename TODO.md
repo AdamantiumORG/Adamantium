@@ -1163,6 +1163,7 @@ Adamantium must remain memory-safe.
 * [x] Dead-function elimination
 * [x] Expression simplification
 * [x] Inline small stateless functions at `-O2`
+* [x] Add verified pass scheduling, scalar leaf inlining, local value numbering and backward dead-store analysis
 * [x] Optimize local variables
 * [x] Optimize function calls
 * [x] Optimize generated assembly
@@ -1852,6 +1853,7 @@ The goal of this roadmap is to stabilize the current language and compiler befor
 * [x] Define `-O1`
 * [x] Define `-O2`
 * [x] Define and implement size-oriented `-Os`
+* [x] Add bounded `-O3` inlining and an explicit `-Oz` size-profile alias
 * [x] Define optimization defaults
 * [x] Add optimization CLI options
 * [x] Add optimization tests

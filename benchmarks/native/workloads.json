@@ -1,0 +1,62 @@
+[
+  {
+    "name": "integer",
+    "adamantium": "\nfun main(count:int) { var total=0; for i in 0..count { total=(total+i)%100003; } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); int total=0; for(int i=0;i<count;i++) total=(total+i)%100003; printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "floating",
+    "adamantium": "\nfun main(count:int) { var total=0.0; for i in 0..count { total=total+0.25; } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); double total=0; for(int i=0;i<count;i++) total+=0.25; printf(\"%.15g\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "array",
+    "adamantium": "\nfun main(count:int) { var xs=List[1,2,3,4]; var total=0; for i in 0..count { xs[0]=i%101; total=(total+xs[0]+xs[3])%100003; } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); int xs[]={1,2,3,4},total=0; for(int i=0;i<count;i++) { xs[0]=i%101; total=(total+xs[0]+xs[3])%100003; } printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "string",
+    "adamantium": "\nfun main(count:int) { var text=\"Adamantium\"; var total=0:u64; for i in 0..count { var copy=text+\"!\"; total=(total+copy.length)%100003; } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); char text[]=\"Adamantium\"; int total=0; for(int i=0;i<count;i++) { char *copy=malloc(strlen(text)+2); if(!copy)return 2; strcpy(copy,text); strcat(copy,\"!\"); total=(total+(int)strlen(copy))%100003; free(copy); } printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "sorting",
+    "adamantium": "\nfun main(count:int) { var total=0; for n in 0..count { var xs=List[4,1,3,2]; for i in 0..4 { for j in 0..3 { if xs[j]>xs[j+1] { var swap=xs[j]; xs[j]=xs[j+1]; xs[j+1]=swap; } } } total=(total+xs[0]+xs[3])%100003; } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); int total=0; for(int n=0;n<count;n++) { int xs[]={4,1,3,2}; for(int i=0;i<4;i++) for(int j=0;j<3;j++) if(xs[j]>xs[j+1]) { int swap=xs[j]; xs[j]=xs[j+1]; xs[j+1]=swap; } total=(total+xs[0]+xs[3])%100003; } printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "recursion",
+    "adamantium": "fun sum(n:int) result:int { if n==0 { result=0; return result; } result=n+sum(n-1); }\nfun main(count:int) { var total=0; for i in 0..count { total=(total+sum(i%16))%100003; } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint sum(int n) { if(n==0)return 0; return n+sum(n-1); }\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); int total=0; for(int i=0;i<count;i++) total=(total+sum(i%16))%100003; printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "calls",
+    "adamantium": "fun calculate(n:int) result:int { result=n*2+1; }\nfun main(count:int) { var total=0; for i in 0..count { var input=i%101; total=(total+calculate(input))%100003; } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint calculate(int n) {return n*2+1;}\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); int total=0; for(int i=0;i<count;i++) { int input=i%101; total=(total+calculate(input))%100003; } printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "loops",
+    "adamantium": "\nfun main(count:int) { var total=0; for i in 0..count { for j in 0..8 { total=(total+j)%100003; } } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); int total=0; for(int i=0;i<count;i++) for(int j=0;j<8;j++) total=(total+j)%100003; printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "allocation",
+    "adamantium": "\nfun main(count:int) { var total=0; for i in 0..count { var xs=List[i%101,2,3]; total=(total+xs[0])%100003; } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); int total=0; for(int i=0;i<count;i++) { int *xs=malloc(3*sizeof(int)); if(!xs)return 2; xs[0]=i%101; xs[1]=2; xs[2]=3; total=(total+xs[0])%100003; free(xs); } printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "struct",
+    "adamantium": "class Point(pub x:int,pub y:int) { fun __new__() {} }\nfun main(count:int) { var total=0; var point=Point(x=1,y=2); for i in 0..count { point.x=i%101; total=(total+point.x+point.y)%100003; } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); struct Point {int x,y;}; struct Point point={1,2}; int total=0; for(int i=0;i<count;i++) { point.x=i%101; total=(total+point.x+point.y)%100003; } printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "branch",
+    "adamantium": "\nfun main(count:int) { var total=0; for i in 0..count { if i%7<3 { total=(total+i)%100003; } else { total=(total+1)%100003; } } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); int total=0; for(int i=0;i<count;i++) { if(i%7<3)total=(total+i)%100003; else total=(total+1)%100003; } printf(\"%d\\n\",total); return 0; }\n"
+  },
+  {
+    "name": "computational",
+    "adamantium": "\nfun main(count:int) { var total=0; for n in 0..count { var x=n%100+2; var prime=true; var d=2; while d*d<=x { if x%d==0 { prime=false; break; } d=d+1; } if prime { total=(total+x)%100003; } } print.newline(total); }\n",
+    "c": "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(int argc,char **argv) { if(argc!=2) return 1; int count=atoi(argv[1]); int total=0; for(int n=0;n<count;n++) { int x=n%100+2,prime=1,d=2; while(d*d<=x) { if(x%d==0) {prime=0; break;} d++; } if(prime)total=(total+x)%100003; } printf(\"%d\\n\",total); return 0; }\n"
+  }
+]

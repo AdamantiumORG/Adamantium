@@ -532,7 +532,9 @@ impl Config {
         match self.text("opt-level") {
             "0" => Level::O0,
             "1" => Level::O1,
-            "s" | "z" => Level::Os,
+            "s" => Level::Os,
+            "z" => Level::Oz,
+            "3" => Level::O3,
             _ => Level::O2,
         }
     }
@@ -565,7 +567,7 @@ impl Config {
                 "{pass}: unsupported (no Adamantium implementation)"
             ));
         }
-        lines.push("Levels 3 and z use Adamantium's 2 and s passes respectively; the C backend also receives the requested level. Debug information describes generated code, not Adamantium source. Runtime overflow and bounds checks remain enabled. Cargo profiles optimize the compiler itself separately.".into());
+        lines.push("Level 3 adds bounded loop unrolling and larger inlining budgets; level z uses size passes; the C backend also receives the requested level. Debug information describes generated code, not Adamantium source. Runtime overflow and bounds checks remain enabled. Cargo profiles optimize the compiler itself separately.".into());
         lines.join("\n")
     }
 }

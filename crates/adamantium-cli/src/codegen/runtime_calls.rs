@@ -126,6 +126,49 @@ impl Generator {
         operands: &[usize],
         line: usize,
     ) {
+        if self.optimize
+            && ty.integer()
+            && from == ty
+            && operands.len() == 2
+            && (7..=12).contains(&operation)
+        {
+            let condition = match operation {
+                7 => "e",
+                8 => "ne",
+                9 if ty.unsigned() => "b",
+                10 if ty.unsigned() => "be",
+                11 if ty.unsigned() => "a",
+                12 if ty.unsigned() => "ae",
+                9 => "l",
+                10 => "le",
+                11 => "g",
+                12 => "ge",
+                _ => unreachable!(),
+            };
+            self.load(operands[0]);
+            self.emit(format!(
+                "    cmp rax, {}\n    set{condition} al\n    movzx eax, al\n    xor edx, edx",
+                memory(operands[1], 0)
+            ));
+            return;
+        }
+        let done = if self.optimize
+            && ty == Type::I32
+            && from == ty
+            && operation <= 2
+            && operands.len() == 2
+        {
+            let slow = self.label("arithmetic_slow");
+            let done = self.label("arithmetic_done");
+            let instruction = ["add", "sub", "imul"][operation as usize];
+            self.load(operands[0]);
+            self.emit(format!("    {instruction} eax, dword {}\n    jo {slow}\n    movsxd rax, eax\n    xor edx, edx\n    jmp {done}\n{slow}:", memory(operands[1], 0)));
+            // Overflow takes the original runtime path, preserving its error
+            // value, try handling and diagnostics without duplicating semantics.
+            Some(done)
+        } else {
+            None
+        };
         let mark = self.next_slot;
         let request = self.reserve(5);
         for offset in (0..80).step_by(8) {
@@ -141,6 +184,9 @@ impl Generator {
         }
         let error = self.error_target().to_string();
         self.emit(format!("    mov dword {}, {operation}\n    mov dword {}, {}\n    mov dword {}, {}\n    mov dword {}, {line}\n    lea rcx, {}\n    call ad_evaluate\n    test eax, eax\n    jnz {error}\n    mov rax, {}\n    mov rdx, {}", memory(request,64), memory(request,68),ty.id(),memory(request,72),from.id(),memory(request,76),memory(request,0),memory(request,48),memory(request,56)));
+        if let Some(done) = done {
+            self.emit(format!("{done}:"));
+        }
         self.next_slot = mark;
     }
 }

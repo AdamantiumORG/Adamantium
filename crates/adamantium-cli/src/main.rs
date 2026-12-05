@@ -142,8 +142,8 @@ Usage:\n\
   adamantium package publish [PACKAGE_DIRECTORY]\n\
   adamantium clean [PROJECT_DIRECTORY]\n\
   adamantium clear [PROJECT_DIRECTORY]\n\
-  adamantium build [PROJECT_DIRECTORY] [-O0|-O1|-O2|-Os] [--target TRIPLE] [--emit c|object|executable]\n\
-  adamantium run [PROJECT_DIRECTORY] [-O0|-O1|-O2|-Os] [--name value ...]\n\
+  adamantium build [PROJECT_DIRECTORY] [-O0|-O1|-O2|-O3|-Os|-Oz] [--target TRIPLE] [--emit c|object|executable]\n\
+  adamantium run [PROJECT_DIRECTORY] [-O0|-O1|-O2|-O3|-Os|-Oz] [--name value ...]\n\
   adamantium test list [PROJECT_DIRECTORY]\n\
   adamantium test run [PROJECT_DIRECTORY] [TEST_NAME] [--verbose]\n\
   adamantium test language [SUITE_DIRECTORY] [--verbose]\n\
@@ -153,7 +153,7 @@ Usage:\n\
   adamantium --help\n\
   adamantium --version\n\n\
 Options:\n\
-  -O0, -O1, -O2, -Os    Select optimization level (default: -O1)\n\
+  -O0, -O1, -O2, -O3, -Os, -Oz    Select optimization level (default: -O1)\n\
   --profile NAME    Select a built-in or custom Adamantium.toml profile\n\
   --opt-level LEVEL Select 0, 1, 2, 3, s, z (3/z extend C backend optimization)\n\
   --target TRIPLE   Select a supported target; native selects the host\n\
@@ -488,7 +488,7 @@ fn optimization_arguments(
             }
         } else if text.starts_with("-O") {
             return Err(format!(
-                "unknown optimization level '{text}'; expected -O0, -O1, -O2, or -Os"
+                "unknown optimization level '{text}'; expected -O0, -O1, -O2, -O3, -Os, or -Oz; -Ofast is unsupported"
             ));
         } else {
             remaining.push(argument);
@@ -978,7 +978,7 @@ fn emit_configured(
             config.flag("inlining"),
         ),
         None => optimizer::optimize(statements.clone(), entry, level),
-    };
+    }?;
     if portable {
         let source = target.join(format!("{output_name}.c"));
         fs::write(&source, native_target::source_text(&optimized, entry)?)

@@ -1,3 +1,9 @@
+mod analysis;
+mod dataflow;
+mod inline;
+mod unroll;
+mod verify;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::{
@@ -12,7 +18,9 @@ pub enum Level {
     #[default]
     O1,
     O2,
+    O3,
     Os,
+    Oz,
 }
 
 impl Level {
@@ -21,14 +29,66 @@ impl Level {
             "-O0" => Some(Self::O0),
             "-O1" => Some(Self::O1),
             "-O2" => Some(Self::O2),
+            "-O3" => Some(Self::O3),
             "-Os" => Some(Self::Os),
+            "-Oz" => Some(Self::Oz),
             _ => None,
         }
     }
 }
 
-pub fn optimize(program: Program, entry: &str, level: Level) -> Program {
-    optimize_with_inlining(program, entry, level, level == Level::O2)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pass {
+    Inline,
+    Unroll,
+    Constants,
+    ValueNumbering,
+    DeadStores,
+    UnusedLocals,
+    Reachability,
+}
+
+impl Level {
+    fn passes(self) -> &'static [Pass] {
+        use Pass::*;
+        match self {
+            Self::O0 => &[],
+            Self::O1 => &[Constants],
+            Self::O3 => &[
+                Inline,
+                Unroll,
+                Constants,
+                ValueNumbering,
+                DeadStores,
+                UnusedLocals,
+                Reachability,
+            ],
+            Self::O2 => &[
+                Inline,
+                Constants,
+                ValueNumbering,
+                DeadStores,
+                UnusedLocals,
+                Reachability,
+            ],
+            Self::Os | Self::Oz => &[
+                Constants,
+                ValueNumbering,
+                DeadStores,
+                UnusedLocals,
+                Reachability,
+            ],
+        }
+    }
+}
+
+pub fn optimize(program: Program, entry: &str, level: Level) -> Result<Program, String> {
+    optimize_with_inlining(
+        program,
+        entry,
+        level,
+        matches!(level, Level::O2 | Level::O3),
+    )
 }
 
 pub fn optimize_with_inlining(
@@ -36,25 +96,57 @@ pub fn optimize_with_inlining(
     entry: &str,
     level: Level,
     inlining: bool,
-) -> Program {
-    if level == Level::O0 {
-        return program;
+) -> Result<Program, String> {
+    verify::verify(&program, entry).map_err(|e| format!("invalid optimizer input: {e}"))?;
+    let extra_inline = inlining && level != Level::O0 && !level.passes().contains(&Pass::Inline);
+    for pass in extra_inline
+        .then_some(&Pass::Inline)
+        .into_iter()
+        .chain(level.passes().iter())
+    {
+        if *pass == Pass::Inline && !inlining {
+            continue;
+        }
+        match pass {
+            Pass::Inline => {
+                inline_small_functions(&mut program, entry, if level == Level::O3 { 8 } else { 4 })
+            }
+            Pass::Unroll => {
+                for function in &mut program.functions {
+                    unroll::unroll(function);
+                }
+            }
+            Pass::Constants => {
+                for function in &mut program.functions {
+                    optimize_block(&mut function.instructions, &mut HashMap::new());
+                }
+            }
+            Pass::ValueNumbering => {
+                for function in &mut program.functions {
+                    dataflow::value_numbering(function);
+                }
+            }
+            Pass::DeadStores => {
+                for function in &mut program.functions {
+                    dataflow::dead_stores(function);
+                }
+            }
+            Pass::UnusedLocals => {
+                for function in &mut program.functions {
+                    remove_unused_locals(function);
+                }
+            }
+            Pass::Reachability => remove_dead_functions(&mut program, entry),
+        }
+        verify::verify(&program, entry)
+            .map_err(|e| format!("optimizer pass {pass:?} produced invalid IR: {e}"))?;
     }
-    if inlining {
-        inline_small_functions(&mut program, entry);
-    }
-    for function in &mut program.functions {
-        optimize_function(function, level);
-    }
-    if level.is_aggressive() {
-        remove_dead_functions(&mut program, entry);
-    }
-    program
+    Ok(program)
 }
 
 impl Level {
     pub fn is_aggressive(self) -> bool {
-        matches!(self, Self::O2 | Self::Os)
+        matches!(self, Self::O2 | Self::O3 | Self::Os | Self::Oz)
     }
 
     pub fn optimizes_assembly(self) -> bool {
@@ -62,7 +154,8 @@ impl Level {
     }
 }
 
-fn inline_small_functions(program: &mut Program, entry: &str) {
+fn inline_small_functions(program: &mut Program, entry: &str, limit: usize) {
+    inline::scalar_leaves(program, entry, limit);
     let candidates = program
         .functions
         .iter()
@@ -85,7 +178,7 @@ fn inline_small_functions(program: &mut Program, entry: &str) {
                     if Some(*slot) == function.result))
                 .cloned()
                 .collect::<Vec<_>>();
-            (body.len() <= 4 && body.iter().all(inline_safe_statement))
+            (body.len() <= limit && body.iter().all(inline_safe_statement))
                 .then(|| (function.name.clone(), body))
         })
         .collect::<HashMap<_, _>>();
@@ -140,12 +233,7 @@ fn inline_safe_statement(statement: &Instruction) -> bool {
     }
 }
 
-fn optimize_function(function: &mut Function, level: Level) {
-    let mut constants = HashMap::new();
-    optimize_block(&mut function.instructions, &mut constants);
-    if !level.is_aggressive() {
-        return;
-    }
+fn remove_unused_locals(function: &mut Function) {
     let mut used = HashSet::new();
     if let Some(result) = function.result {
         used.insert(result);
@@ -190,6 +278,17 @@ fn optimize_block(block: &mut Vec<Instruction>, constants: &mut HashMap<usize, (
                 }
             }
         }
+        if output.last().is_some_and(|s| {
+            matches!(
+                s,
+                Instruction::Return
+                    | Instruction::Exit(_)
+                    | Instruction::Break
+                    | Instruction::Continue
+            )
+        }) {
+            break;
+        }
     }
     *block = output;
 }
@@ -233,34 +332,40 @@ fn optimize_statement(statement: &mut Instruction, constants: &mut HashMap<usize
             let mut no_constants = constants.clone();
             optimize_block(yes, &mut yes_constants);
             optimize_block(no, &mut no_constants);
-            constants.clear();
+            match boolean(condition) {
+                Some(true) => *constants = yes_constants,
+                Some(false) => *constants = no_constants,
+                None => {
+                    yes_constants.retain(|slot, value| no_constants.get(slot) == Some(value));
+                    *constants = yes_constants;
+                }
+            }
         }
         Instruction::While(condition, body) | Instruction::Until(condition, body) => {
-            // A value known before a loop may be changed by an earlier iteration.
-            // Substituting it in the condition or body can turn a terminating loop
-            // into an infinite one, so loops start a fresh propagation environment.
-            constants.clear();
+            analysis::loop_constants(Some(condition), body, constants);
             optimize_expression(condition, constants);
-            let mut inner = HashMap::new();
+            let mut inner = constants.clone();
             optimize_block(body, &mut inner);
         }
         Instruction::Loop(body) => {
-            constants.clear();
-            let mut inner = HashMap::new();
+            analysis::loop_constants(None, body, constants);
+            let mut inner = constants.clone();
             optimize_block(body, &mut inner);
         }
         Instruction::For(slot, start, end, body) => {
             optimize_expression(start, constants);
             optimize_expression(end, constants);
-            let mut inner = HashMap::new();
-            inner.remove(slot);
+            analysis::loop_constants(None, body, constants);
+            constants.remove(slot);
+            let mut inner = constants.clone();
             optimize_block(body, &mut inner);
             constants.clear();
         }
         Instruction::ForEach(slot, value, body) => {
             optimize_expression(value, constants);
-            let mut inner = HashMap::new();
-            inner.remove(slot);
+            analysis::loop_constants(None, body, constants);
+            constants.remove(slot);
+            let mut inner = constants.clone();
             optimize_block(body, &mut inner);
             constants.clear();
         }
@@ -375,10 +480,7 @@ fn fold(expression: &mut Expression) {
                 Value::default(),
             )
             .ok(),
-            _ => simplify_arithmetic(*operator, left, right).map(|kind| {
-                expression.kind = kind;
-                Value::default()
-            }),
+            _ => None,
         },
         Kind::Compare(operator, left, right) => match (constant(left), constant(right)) {
             (Some(left_value), Some(right_value)) if left.ty != Type::String => types::operation(
@@ -405,11 +507,13 @@ fn fold(expression: &mut Expression) {
             .and_then(|constant| types::convert(constant, value.ty, expression.ty).ok()),
         _ => None,
     };
-    if let Some(value) = folded
-        && (!matches!(expression.kind, Kind::Variable(_) | Kind::Constant(_))
-            || value != Value::default())
-    {
+    if let Some(value) = folded {
         expression.kind = Kind::Constant(value);
+    } else if let Kind::Binary(operator, left, right) = &expression.kind
+        && expression.ty.integer()
+        && let Some(kind) = simplify_arithmetic(*operator, left, right)
+    {
+        expression.kind = kind;
     }
 }
 
@@ -721,6 +825,10 @@ fn collect_calls_block(block: &[Instruction], calls: &mut VecDeque<String>) {
 mod tests {
     use super::*;
 
+    fn optimize(program: Program, entry: &str, level: Level) -> Program {
+        super::optimize(program, entry, level).unwrap()
+    }
+
     fn value(number: i128) -> Expression {
         Expression {
             ty: Type::I32,
@@ -737,6 +845,418 @@ mod tests {
             instructions,
             parameter_names: Vec::new(),
         }
+    }
+
+    fn variable(slot: usize, ty: Type) -> Expression {
+        Expression {
+            ty,
+            kind: Kind::Variable(slot),
+        }
+    }
+
+    #[test]
+    fn o3_unrolls_small_scalar_ranges_and_keeps_final_induction_value() {
+        let program = Program {
+            functions: vec![function(
+                "main",
+                vec![
+                    Instruction::For(
+                        0,
+                        value(1),
+                        value(4),
+                        vec![Instruction::Print(variable(0, Type::I32), true)],
+                    ),
+                    Instruction::Print(variable(0, Type::I32), true),
+                ],
+            )],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: HashMap::new(),
+        };
+        let o2 = optimize(program.clone(), "main", Level::O2);
+        assert!(matches!(
+            o2.functions[0].instructions[0],
+            Instruction::For(..)
+        ));
+        let o3 = optimize(program, "main", Level::O3);
+        let printed = o3.functions[0]
+            .instructions
+            .iter()
+            .filter_map(|s| match s {
+                Instruction::Print(e, _) => constant(e).map(|v| v.integer(Type::I32)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(printed, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn levels_schedule_each_pass_once_and_o0_preserves_expressions() {
+        for level in [
+            Level::O0,
+            Level::O1,
+            Level::O2,
+            Level::O3,
+            Level::Os,
+            Level::Oz,
+        ] {
+            let passes = level.passes();
+            for (index, pass) in passes.iter().enumerate() {
+                assert!(!passes[..index].contains(pass));
+            }
+        }
+        let program = Program {
+            functions: vec![function(
+                "main",
+                vec![Instruction::Print(
+                    Expression {
+                        ty: Type::I32,
+                        kind: Kind::Binary(
+                            ArithmeticOperator::Add,
+                            Box::new(value(2)),
+                            Box::new(value(3)),
+                        ),
+                    },
+                    true,
+                )],
+            )],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: HashMap::new(),
+        };
+        let unchanged = optimize(program, "main", Level::O0);
+        assert!(
+            matches!(&unchanged.functions[0].instructions[0], Instruction::Print(e, _) if matches!(e.kind, Kind::Binary(..)))
+        );
+    }
+
+    #[test]
+    fn invalid_ir_is_rejected_even_without_optional_passes() {
+        let program = Program {
+            functions: vec![function(
+                "main",
+                vec![Instruction::Print(variable(4, Type::I32), true)],
+            )],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: HashMap::new(),
+        };
+        let error = super::optimize(program, "main", Level::O0).err().unwrap();
+        assert!(error.contains("invalid optimizer input"));
+        assert!(error.contains("slot 4"));
+    }
+
+    #[test]
+    fn value_numbering_invalidates_reassigned_inputs_and_calls() {
+        let sum = || Expression {
+            ty: Type::I32,
+            kind: Kind::Binary(
+                ArithmeticOperator::Add,
+                Box::new(variable(2, Type::I32)),
+                Box::new(value(5)),
+            ),
+        };
+        let mut f = function(
+            "main",
+            vec![
+                Instruction::Assign(0, sum()),
+                Instruction::Assign(2, variable(3, Type::I32)),
+                Instruction::Assign(1, sum()),
+                Instruction::Call(Expression {
+                    ty: Type::None,
+                    kind: Kind::Call("mutate".into(), vec![]),
+                }),
+                Instruction::Assign(1, sum()),
+            ],
+        );
+        f.types = vec![Type::I32; 4];
+        dataflow::value_numbering(&mut f);
+        for index in [2, 4] {
+            assert!(
+                matches!(&f.instructions[index], Instruction::Assign(_, e) if matches!(e.kind, Kind::Binary(..)))
+            );
+        }
+    }
+
+    #[test]
+    fn dead_store_elimination_preserves_addressed_slots_and_checked_errors() {
+        let mut f = function(
+            "main",
+            vec![
+                Instruction::Assign(0, value(1)),
+                Instruction::Assign(
+                    1,
+                    Expression {
+                        ty: Type::Offset(Type::I32.id()),
+                        kind: Kind::Address(0),
+                    },
+                ),
+                Instruction::Assign(0, value(2)),
+                Instruction::Assign(
+                    2,
+                    Expression {
+                        ty: Type::I32,
+                        kind: Kind::Binary(
+                            ArithmeticOperator::Divide,
+                            Box::new(value(1)),
+                            Box::new(value(0)),
+                        ),
+                    },
+                ),
+            ],
+        );
+        f.types = vec![Type::I32, Type::Offset(Type::I32.id()), Type::I32];
+        dataflow::dead_stores(&mut f);
+        assert!(matches!(f.instructions[0], Instruction::Assign(0, _)));
+        assert!(matches!(f.instructions[2], Instruction::Assign(0, _)));
+        assert!(
+            matches!(&f.instructions[3], Instruction::Call(e) if matches!(e.kind, Kind::Binary(ArithmeticOperator::Divide, _, _)))
+        );
+    }
+
+    #[test]
+    fn branch_meet_rejects_different_values_and_loops_invalidate_indirect_calls() {
+        let mut block = vec![
+            Instruction::If(
+                variable(2, Type::Bool),
+                vec![Instruction::Assign(0, value(7))],
+                vec![Instruction::Assign(0, value(8))],
+            ),
+            Instruction::Print(variable(0, Type::I32), true),
+        ];
+        optimize_block(&mut block, &mut HashMap::new());
+        assert!(
+            matches!(&block[1], Instruction::Print(e, _) if matches!(e.kind, Kind::Variable(0)))
+        );
+        let mut constants = HashMap::from([(0, (Type::I32, Value { lo: 7, hi: 0 }))]);
+        analysis::loop_constants(
+            None,
+            &[Instruction::Call(Expression {
+                ty: Type::None,
+                kind: Kind::Call("mutate".into(), vec![]),
+            })],
+            &mut constants,
+        );
+        assert!(constants.is_empty());
+    }
+
+    #[test]
+    fn inlines_scalar_leaf_without_capturing_callee_slots() {
+        let mut main = function(
+            "main",
+            vec![Instruction::Print(
+                Expression {
+                    ty: Type::I32,
+                    kind: Kind::Call("increment".into(), vec![variable(0, Type::I32)]),
+                },
+                true,
+            )],
+        );
+        main.parameters = 1;
+        main.parameter_names = vec!["input".into()];
+        let mut leaf = function(
+            "increment",
+            vec![Instruction::Assign(
+                1,
+                Expression {
+                    ty: Type::I32,
+                    kind: Kind::Binary(
+                        ArithmeticOperator::Add,
+                        Box::new(variable(0, Type::I32)),
+                        Box::new(value(1)),
+                    ),
+                },
+            )],
+        );
+        leaf.parameters = 1;
+        leaf.parameter_names = vec!["n".into()];
+        leaf.result = Some(1);
+        leaf.types = vec![Type::I32; 2];
+        let program = Program {
+            functions: vec![main, leaf],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: HashMap::new(),
+        };
+        let program = optimize(program, "main", Level::O2);
+        assert_eq!(program.functions.len(), 1);
+        assert!(
+            matches!(&program.functions[0].instructions[0], Instruction::Print(e, _) if matches!(e.kind, Kind::Binary(..)))
+        );
+    }
+
+    #[test]
+    fn flattened_terminal_branch_stops_parent_block() {
+        let mut block = vec![
+            Instruction::If(
+                Expression {
+                    ty: Type::Bool,
+                    kind: Kind::Constant(Value { lo: 1, hi: 0 }),
+                },
+                vec![Instruction::Return],
+                vec![],
+            ),
+            Instruction::Print(value(99), true),
+        ];
+        optimize_block(&mut block, &mut HashMap::new());
+        assert_eq!(block.len(), 1);
+    }
+
+    #[test]
+    fn accepts_additional_strict_optimization_levels() {
+        assert!(Level::parse("-O3").is_some());
+        assert!(Level::parse("-Oz").is_some());
+        assert!(Level::parse("-Ofast").is_none());
+    }
+
+    #[test]
+    fn removes_overwritten_scalar_store() {
+        let mut f = function(
+            "main",
+            vec![
+                Instruction::Assign(0, variable(1, Type::I32)),
+                Instruction::Assign(0, variable(2, Type::I32)),
+                Instruction::Print(variable(0, Type::I32), true),
+            ],
+        );
+        f.types = vec![Type::I32; 3];
+        let program = Program {
+            functions: vec![f],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: HashMap::new(),
+        };
+        let program = optimize(program, "main", Level::O2);
+        assert_eq!(program.functions[0].instructions.len(), 2);
+    }
+
+    #[test]
+    fn reuses_checked_integer_computation_in_straight_line_code() {
+        let sum = || Expression {
+            ty: Type::I32,
+            kind: Kind::Binary(
+                ArithmeticOperator::Add,
+                Box::new(variable(2, Type::I32)),
+                Box::new(value(5)),
+            ),
+        };
+        let mut f = function(
+            "main",
+            vec![
+                Instruction::Assign(0, sum()),
+                Instruction::Assign(1, sum()),
+                Instruction::Print(variable(0, Type::I32), true),
+                Instruction::Print(variable(1, Type::I32), true),
+            ],
+        );
+        f.types = vec![Type::I32; 3];
+        let program = Program {
+            functions: vec![f],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: HashMap::new(),
+        };
+        let program = optimize(program, "main", Level::O2);
+        assert!(
+            matches!(&program.functions[0].instructions[1], Instruction::Assign(1, e) if matches!(e.kind, Kind::Variable(0)))
+        );
+    }
+
+    #[test]
+    fn propagates_loop_invariant_constants_but_not_loop_carried_values() {
+        let mut block = vec![
+            Instruction::Assign(0, value(1)),
+            Instruction::Assign(1, value(7)),
+            Instruction::While(
+                variable(2, Type::Bool),
+                vec![
+                    Instruction::Print(variable(1, Type::I32), true),
+                    Instruction::Assign(
+                        0,
+                        Expression {
+                            ty: Type::I32,
+                            kind: Kind::Binary(
+                                ArithmeticOperator::Add,
+                                Box::new(variable(0, Type::I32)),
+                                Box::new(value(1)),
+                            ),
+                        },
+                    ),
+                ],
+            ),
+        ];
+        optimize_block(&mut block, &mut HashMap::new());
+        let Instruction::While(_, body) = &block[2] else {
+            panic!("expected loop")
+        };
+        assert!(
+            matches!(&body[0], Instruction::Print(e, _) if constant(e).is_some_and(|v| v.lo == 7))
+        );
+        assert!(
+            matches!(&body[1], Instruction::Assign(_, e) if matches!(e.kind, Kind::Binary(..)))
+        );
+    }
+
+    #[test]
+    fn identity_keeps_nested_computation() {
+        let mut expression = Expression {
+            ty: Type::I32,
+            kind: Kind::Binary(
+                ArithmeticOperator::Add,
+                Box::new(Expression {
+                    ty: Type::I32,
+                    kind: Kind::Binary(
+                        ArithmeticOperator::Multiply,
+                        Box::new(variable(0, Type::I32)),
+                        Box::new(value(2)),
+                    ),
+                }),
+                Box::new(value(0)),
+            ),
+        };
+        optimize_expression(&mut expression, &mut HashMap::new());
+        assert!(matches!(
+            expression.kind,
+            Kind::Binary(ArithmeticOperator::Multiply, _, _)
+        ));
+    }
+
+    #[test]
+    fn float_identity_preserves_signed_zero_and_subnormal_factors() {
+        for (operator, bits) in [
+            (ArithmeticOperator::Add, 0),
+            (ArithmeticOperator::Multiply, 1),
+        ] {
+            let mut expression = Expression {
+                ty: Type::F64,
+                kind: Kind::Binary(
+                    operator,
+                    Box::new(variable(0, Type::F64)),
+                    Box::new(Expression {
+                        ty: Type::F64,
+                        kind: Kind::Constant(Value { lo: bits, hi: 0 }),
+                    }),
+                ),
+            };
+            optimize_expression(&mut expression, &mut HashMap::new());
+            assert!(matches!(expression.kind, Kind::Binary(..)));
+        }
+    }
+
+    #[test]
+    fn branch_meet_propagates_only_agreed_constants() {
+        let mut block = vec![
+            Instruction::If(
+                variable(2, Type::Bool),
+                vec![Instruction::Assign(0, value(7))],
+                vec![Instruction::Assign(0, value(7))],
+            ),
+            Instruction::Print(variable(0, Type::I32), true),
+        ];
+        optimize_block(&mut block, &mut HashMap::new());
+        assert!(
+            matches!(&block[1], Instruction::Print(e, _) if constant(e).is_some_and(|v| v.lo == 7))
+        );
     }
 
     #[test]
@@ -884,7 +1404,7 @@ mod tests {
             classes: vec![],
             package_functions: HashMap::new(),
         };
-        inline_small_functions(&mut program, "main");
+        inline_small_functions(&mut program, "main", 4);
         assert!(matches!(
             program.functions[0].instructions.as_slice(),
             [Instruction::Call(_)]

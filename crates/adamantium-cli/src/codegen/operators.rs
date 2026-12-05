@@ -86,3 +86,69 @@ impl Generator {
         self.next_slot = mark;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optimizes_range_induction_without_removing_overflow_checks() {
+        let constant = |lo| Expression {
+            ty: Type::I32,
+            kind: Kind::Constant(crate::types::Value { lo, hi: 0 }),
+        };
+        let program = Program {
+            functions: vec![Function {
+                name: "main".into(),
+                parameters: 0,
+                result: None,
+                types: vec![Type::I32],
+                parameter_names: vec![],
+                instructions: vec![Instruction::For(0, constant(0), constant(3), vec![])],
+            }],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: Default::default(),
+        };
+        let assembly = assembly_entry(&program, "main", true);
+        assert!(assembly.contains("jo ad_arithmetic_slow_"));
+        assert!(assembly.contains("setl al"));
+    }
+
+    #[test]
+    fn optimized_i32_arithmetic_uses_checked_native_instruction() {
+        let program = Program {
+            functions: vec![Function {
+                name: "main".into(),
+                parameters: 1,
+                result: None,
+                types: vec![Type::I32],
+                parameter_names: vec!["value".into()],
+                instructions: vec![Instruction::Print(
+                    Expression {
+                        ty: Type::I32,
+                        kind: Kind::Binary(
+                            Operator::Add,
+                            Box::new(Expression {
+                                ty: Type::I32,
+                                kind: Kind::Variable(0),
+                            }),
+                            Box::new(Expression {
+                                ty: Type::I32,
+                                kind: Kind::Constant(crate::types::Value { lo: 1, hi: 0 }),
+                            }),
+                        ),
+                    },
+                    true,
+                )],
+            }],
+            class_sizes: vec![],
+            classes: vec![],
+            package_functions: Default::default(),
+        };
+        let optimized = assembly_entry(&program, "main", true);
+        assert!(optimized.contains("jo ad_arithmetic_slow_"));
+        assert!(optimized.contains("movsxd rax, eax"));
+        assert!(!assembly_entry(&program, "main", false).contains("ad_arithmetic_slow_"));
+    }
+}

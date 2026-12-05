@@ -37,6 +37,7 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
     };
     let runtime_length = runtime.len();
     let mut generator = Generator {
+        optimize,
         text: runtime.into(),
         data: Vec::new(),
         next_slot: 0,

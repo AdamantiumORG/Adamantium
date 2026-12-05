@@ -8,7 +8,7 @@ pub fn build(root: &Path, config: &build_config::Config) -> Result<PathBuf, Stri
     let directory = root.join("target").join(target.triple());
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let program =
-        optimizer::optimize_with_inlining(program, "main", level, config.flag("inlining"));
+        optimizer::optimize_with_inlining(program, "main", level, config.flag("inlining"))?;
     let source = directory.join(format!("{name}.c"));
     fs::write(&source, source_text(&program, "main")?).map_err(|e| e.to_string())?;
     if config.text("emit") == "c" {
@@ -99,7 +99,11 @@ pub fn optimization_flag(level: optimizer::Level) -> &'static str {
         optimizer::Level::O0 => "-O0",
         optimizer::Level::O1 => "-O1",
         optimizer::Level::O2 => "-O2",
+        optimizer::Level::O3 => "-O3",
         optimizer::Level::Os => "-Os",
+        // GCC lacks -Oz on older supported toolchains. Keep the portable
+        // size profile compatible while applying the same typed-IR passes.
+        optimizer::Level::Oz => "-Os",
     }
 }
 
