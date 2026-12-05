@@ -24,6 +24,7 @@ dependencies = [
  "adamantium-testing",
  "adamantium-types",
  "adamantium-wasm",
+ "sha2",
  "toml",
  "wat",
 ]

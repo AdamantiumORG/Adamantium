@@ -1,4 +1,6 @@
+mod build_config;
 mod codegen;
+mod configured_build;
 mod diagnostics;
 mod formatter;
 mod native_target;
@@ -152,6 +154,16 @@ Usage:\n\
   adamantium --version\n\n\
 Options:\n\
   -O0, -O1, -O2, -Os    Select optimization level (default: -O1)\n\
+  --profile NAME    Select a built-in or custom Adamantium.toml profile\n\
+  --opt-level LEVEL Select 0, 1, 2, 3, s, z (3/z extend C backend optimization)\n\
+  --target TRIPLE   Select a supported target; native selects the host\n\
+  --target-cpu CPU  generic or native (native requires the C backend)\n\
+  --lto MODE        Only off is currently supported\n\
+  --linker MODE     auto, gnu, lld, mold (explicit modes: Linux)\n\
+  --emit FORMAT    assembly (NASM), c, object, executable\n\
+  --print-config    Print resolved configuration without compiling\n\
+  --explain-optimizations  Explain actual optimizer capabilities\n\
+  --timings         Report build time and object cache hits\n\
   --verbose         Show detailed test output\n\
   --quiet, -q       Suppress compiler error output\n\
   --no-color        Disable terminal colors\n\
@@ -182,7 +194,7 @@ enum Action {
     TestRun(PathBuf, Option<String>, bool),
     LanguageTests(PathBuf, bool),
     Build(PathBuf, optimizer::Level),
-    TargetBuild(PathBuf, optimizer::Level, native_target::Options),
+    ConfiguredBuild(PathBuf, build_config::Overrides),
     Run(PathBuf, optimizer::Level, Vec<OsString>),
     New(PathBuf),
     Init(PathBuf),
@@ -226,9 +238,8 @@ fn cli(args: Vec<OsString>) -> Result<ExitCode, String> {
         Action::LanguageTests(root, verbose) => {
             return adamantium_testing::run_language_tests(&root, verbose, &CliLanguageCompiler);
         }
-        Action::TargetBuild(root, level, options) => {
-            let artifact = native_target::build(&root, level, options)?;
-            println!("Built {}", artifact.display());
+        Action::ConfiguredBuild(root, overrides) => {
+            configured_build::run(&root, overrides)?;
         }
         Action::Build(root, level) => {
             let executable = build(&root, level)?;
@@ -295,19 +306,15 @@ fn action(args: Vec<OsString>) -> Result<Action, String> {
         return Ok(Action::Completions(shell));
     }
     if first == "build" {
-        let (options, arguments) = native_target::arguments(args.collect())?;
-        let (level, remaining) = optimization_arguments(arguments)?;
+        let (overrides, remaining) = build_config::Overrides::arguments(args.collect())?;
         let root = match remaining.as_slice() {
             [] => current_directory()?.into(),
             [root] => root.into(),
             _ => return Err("too many arguments for 'adamantium build'; use --help".into()),
         };
-        return Ok(if let Some(options) = options {
-            Action::TargetBuild(root, level, options)
-        } else {
-            Action::Build(root, level)
-        });
+        return Ok(Action::ConfiguredBuild(root, overrides));
     }
+
     if first == "check" {
         let root = args.next().map_or_else(current_directory, Ok)?;
         no_more_args(args)?;
@@ -917,9 +924,31 @@ fn emit_executable(
     output_name: &str,
     level: optimizer::Level,
 ) -> Result<PathBuf, String> {
+    let _guard = configured_build::BuildLock::acquire(root.join(".adamantium-build-lock"))?;
+    emit_configured(
+        root,
+        project_name,
+        statements,
+        entry,
+        output_name,
+        level,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_configured(
+    root: &Path,
+    project_name: &str,
+    statements: &typed::Program,
+    entry: &str,
+    output_name: &str,
+    level: optimizer::Level,
+    config: Option<&build_config::Config>,
+) -> Result<PathBuf, String> {
     let target = root.join("target");
     fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-    let portable = portable_backend()?;
+    let portable = config.map_or_else(portable_backend, |config| Ok(config.portable))?;
     let asm = target.join(format!("{output_name}.asm"));
     let obj = target.join(if cfg!(any(target_os = "linux", target_os = "macos")) {
         format!("{output_name}.o")
@@ -941,11 +970,22 @@ fn emit_executable(
         return Err("this compiler build has no runtime for its host target".into());
     }
     fs::write(&runtime, runtime_bytes).map_err(|e| e.to_string())?;
-    let optimized = optimizer::optimize(statements.clone(), entry, level);
+    let optimized = match config {
+        Some(config) => optimizer::optimize_with_inlining(
+            statements.clone(),
+            entry,
+            level,
+            config.flag("inlining"),
+        ),
+        None => optimizer::optimize(statements.clone(), entry, level),
+    };
     if portable {
         let source = target.join(format!("{output_name}.c"));
         fs::write(&source, native_target::source_text(&optimized, entry)?)
             .map_err(|error| error.to_string())?;
+        if config.is_some_and(|c| c.text("emit") == "c") {
+            return Ok(source);
+        }
         let mut compiler = Command::new(c_compiler());
         if cfg!(windows) {
             compiler.args(["-target", env!("ADAMANTIUM_HOST_TARGET")]);
@@ -956,33 +996,46 @@ fn emit_executable(
             .arg(&source)
             .arg("-o")
             .arg(&obj);
-        execute(&mut compiler, "portable C compiler")?;
-        link(&target, project_name, &obj, &runtime, &exe)?;
+        if let Some(config) = config {
+            configured_build::compiler_options(&mut compiler, config);
+        }
+        configured_build::object(&mut compiler, "portable C compiler", &source, &obj, config)?;
+        if config.is_some_and(|c| c.text("emit") == "object") {
+            return Ok(obj);
+        }
+        link_configured(&target, project_name, &obj, &runtime, &exe, config)?;
         return Ok(exe);
     }
 
     fs::write(
         &asm,
-        codegen::assembly_entry(&optimized, entry, level.optimizes_assembly()),
+        codegen::assembly_entry(
+            &optimized,
+            entry,
+            config.map_or(level.optimizes_assembly(), |config| config.flag("peephole")),
+        ),
     )
     .map_err(|e| e.to_string())?;
-    let nasm = nasm_command();
-    execute(
-        Command::new(nasm)
-            .arg("-f")
-            .arg(if cfg!(target_os = "linux") {
-                "elf64"
-            } else if cfg!(target_os = "macos") {
-                "macho64"
-            } else {
-                "win64"
-            })
-            .arg(&asm)
-            .arg("-o")
-            .arg(&obj),
-        "NASM",
-    )?;
-    link(&target, project_name, &obj, &runtime, &exe)?;
+    if config.is_some_and(|c| c.text("emit") == "assembly") {
+        return Ok(asm);
+    }
+    let mut command = Command::new(nasm_command());
+    command.arg("-f").arg(if cfg!(target_os = "linux") {
+        "elf64"
+    } else if cfg!(target_os = "macos") {
+        "macho64"
+    } else {
+        "win64"
+    });
+    if config.is_some_and(|c| c.flag("debug")) {
+        command.arg("-g");
+    }
+    command.arg(&asm).arg("-o").arg(&obj);
+    configured_build::object(&mut command, "NASM", &asm, &obj, config)?;
+    if config.is_some_and(|c| c.text("emit") == "object") {
+        return Ok(obj);
+    }
+    link_configured(&target, project_name, &obj, &runtime, &exe, config)?;
     Ok(exe)
 }
 
@@ -1204,6 +1257,7 @@ fn clean_project(root: &Path) -> Result<(), String> {
         .canonicalize()
         .map_err(|error| format!("{}: {error}", requested_root.display()))?;
     read_toml(&root.join("project.toml"))?;
+    let _guard = configured_build::BuildLock::acquire(root.join(".adamantium-build-lock"))?;
     let target = root.join("target");
     if !target.exists() {
         println!("Project is already clean");
@@ -1916,7 +1970,14 @@ fn load_modules(
     })
 }
 
-fn link(target: &Path, _name: &str, obj: &Path, runtime: &Path, exe: &Path) -> Result<(), String> {
+fn link_configured(
+    target: &Path,
+    _name: &str,
+    obj: &Path,
+    runtime: &Path,
+    exe: &Path,
+    config: Option<&build_config::Config>,
+) -> Result<(), String> {
     if cfg!(target_os = "linux") {
         let libraries = include_str!(concat!(env!("OUT_DIR"), "/runtime-libraries.txt"));
         let auxiliary = extract_runtime_auxiliary_libraries(target)?;
@@ -1924,10 +1985,17 @@ fn link(target: &Path, _name: &str, obj: &Path, runtime: &Path, exe: &Path) -> R
         let bundled = portable_tools_directory()
             .map(|tools| tools.join("zig/zig"))
             .filter(|linker| linker.is_file());
-        let use_bundled_zig = configured.is_none() && bundled.is_some();
+        let use_bundled_zig = configured.is_none()
+            && bundled.is_some()
+            && config.is_none_or(|config| config.text("mode") == "auto");
         let mut command = Command::new(
             configured
-                .or_else(|| bundled.clone().map(PathBuf::into_os_string))
+                .or_else(|| {
+                    use_bundled_zig
+                        .then(|| bundled.clone())
+                        .flatten()
+                        .map(PathBuf::into_os_string)
+                })
                 .unwrap_or_else(|| "cc".into()),
         );
         if use_bundled_zig {
@@ -1947,6 +2015,9 @@ fn link(target: &Path, _name: &str, obj: &Path, runtime: &Path, exe: &Path) -> R
             command.arg("-static");
         }
         command.arg("-no-pie").arg(obj).arg(runtime);
+        if let Some(config) = config {
+            configured_build::linker_options(&mut command, config)?;
+        }
         command
             .args(
                 runtime_linker_arguments(libraries)
@@ -1989,6 +2060,9 @@ fn link(target: &Path, _name: &str, obj: &Path, runtime: &Path, exe: &Path) -> R
         obj.as_os_str().into(),
         runtime.as_os_str().into(),
     ];
+    if config.is_some_and(|config| config.flag("debug")) {
+        arguments.push("/debug".into());
+    }
     let auxiliary = extract_runtime_auxiliary_libraries(target)?;
     arguments.extend(
         include_str!(concat!(env!("OUT_DIR"), "/runtime-libraries.txt"))

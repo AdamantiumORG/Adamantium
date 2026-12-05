@@ -1,6 +1,6 @@
 # Optimization levels
 
-Adamantium applies optimizations after semantic analysis and before NASM code generation.
+Adamantium applies typed IR optimizations after semantic analysis and before code generation. See [Build configuration](build-configuration.md) for profiles and backend settings.
 
 | Level | Behavior |
 | --- | --- |
@@ -20,10 +20,9 @@ adamantium run -O1 --name value
 
 If no option is supplied, Adamantium uses `-O1`. `adamantium check` performs semantic analysis only, so optimization levels do not apply to it.
 
-`-Os` is reserved for a future size-oriented profile. It is not currently
-accepted by the CLI. Its implementation must measure both executable and
-runtime size and may trade execution speed for smaller output, which is useful
-for distribution and future embedded targets.
+`adamantium build` also accepts `-O3` and `-Oz`. Adamantium applies its
+`-O2` passes for `-O3` and its `-Os` passes for `-Oz`. The C backend
+forwards the requested optimization level to the C compiler.
 
 At `-O2`, the optimizer also inlines small, parameterless functions whose body
 has no local state or control flow when they are called as standalone

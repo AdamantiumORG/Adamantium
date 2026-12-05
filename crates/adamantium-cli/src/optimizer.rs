@@ -27,11 +27,20 @@ impl Level {
     }
 }
 
-pub fn optimize(mut program: Program, entry: &str, level: Level) -> Program {
+pub fn optimize(program: Program, entry: &str, level: Level) -> Program {
+    optimize_with_inlining(program, entry, level, level == Level::O2)
+}
+
+pub fn optimize_with_inlining(
+    mut program: Program,
+    entry: &str,
+    level: Level,
+    inlining: bool,
+) -> Program {
     if level == Level::O0 {
         return program;
     }
-    if level == Level::O2 {
+    if inlining {
         inline_small_functions(&mut program, entry);
     }
     for function in &mut program.functions {
@@ -58,12 +67,22 @@ fn inline_small_functions(program: &mut Program, entry: &str) {
         .functions
         .iter()
         .filter(|function| function.name != entry)
-        .filter(|function| function.parameters == 0 && function.result.is_none())
+        .filter(|function| {
+            function.parameters == 0
+                && function
+                    .result
+                    .is_none_or(|slot| function.types.get(slot) == Some(&Type::None))
+        })
         .filter_map(|function| {
             let body = function
                 .instructions
                 .iter()
                 .take_while(|instruction| !matches!(instruction, Instruction::Return))
+                // The frontend initializes the named None result. It has no
+                // observable value and must not capture a caller's local slot.
+                .filter(|instruction| !matches!(instruction,
+                    Instruction::Assign(slot, Expression { ty: Type::None, kind: Kind::Constant(_) })
+                    if Some(*slot) == function.result))
                 .cloned()
                 .collect::<Vec<_>>();
             (body.len() <= 4 && body.iter().all(inline_safe_statement))

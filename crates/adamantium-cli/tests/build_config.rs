@@ -1,0 +1,342 @@
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+struct Project(PathBuf);
+impl Project {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "adamantium-config-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(root.join("code")).unwrap();
+        fs::write(
+            root.join("project.toml"),
+            "name='ConfigTest'\nversion='1.0.0'\ndescription=''\nauthors=[]\n",
+        )
+        .unwrap();
+        fs::write(root.join("requirement.toml"), "[packages]\n").unwrap();
+        fs::write(
+            root.join("code/main.ad"),
+            "fun main() { print.newline(6*7); }",
+        )
+        .unwrap();
+        Self(root)
+    }
+    fn config(&self, text: &str) {
+        fs::write(self.0.join("Adamantium.toml"), text).unwrap();
+    }
+    fn build(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_adamantium"))
+            .arg("build")
+            .arg(&self.0)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+}
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn success(output: &Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+#[test]
+fn resolves_defaults_file_inheritance_and_cli_precedence() {
+    let p = Project::new();
+    let defaults = success(&p.build(&["--print-config"]));
+    assert!(defaults.contains("opt-level = \"1\""), "{defaults}");
+    assert!(defaults.contains("jobs = 1"), "{defaults}");
+    assert!(defaults.contains("nx = false"), "{defaults}");
+    p.config("[build]\nprofile='custom'\n[profile.base]\ninherits='release'\nopt-level=0\n[profile.custom]\ninherits='base'\nstrip=false\n");
+    let configured = success(&p.build(&["--print-config"]));
+    assert!(configured.contains("opt-level = \"0\""), "{configured}");
+    let overridden = success(&p.build(&["--opt-level", "2", "--print-config"]));
+    assert!(overridden.contains("opt-level = \"2\""), "{overridden}");
+    assert!(!p.0.join("target").exists());
+}
+#[test]
+fn rejects_invalid_configuration_and_inheritance() {
+    let p = Project::new();
+    for (text, expected) in [
+        ("[build", "configuration"),
+        ("[build]\njbos=2", "unknown field"),
+        (
+            "[profile.a]\ninherits='b'\n[profile.b]\ninherits='a'",
+            "circular",
+        ),
+        ("[profile.a]\ninherits='missing'", "unknown parent"),
+        ("[profile.a]\nopt-level=9", "opt-level"),
+        ("[security]\nstack-protector=true", "unsupported"),
+    ] {
+        p.config(text);
+        let o = p.build(&["--print-config"]);
+        assert!(!o.status.success(), "{text}");
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains(expected),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+}
+#[test]
+fn profiles_and_unsupported_options_are_explained() {
+    let p = Project::new();
+    for profile in [
+        "debug",
+        "release",
+        "performance",
+        "size",
+        "fast-build",
+        "ultra",
+        "safe",
+        "benchmark",
+        "portable",
+        "native",
+    ] {
+        success(&p.build(&["--profile", profile, "--print-config"]));
+    }
+    let explanation = success(&p.build(&["--profile", "performance", "--explain-optimizations"]));
+    assert!(
+        explanation.contains("constant-folding: enabled"),
+        "{explanation}"
+    );
+    assert!(explanation.contains("lto: unsupported"), "{explanation}");
+    for args in [
+        vec!["--lto", "thin"],
+        vec!["--target", "bogus"],
+        vec!["--opt-level", "9"],
+        vec!["--target-cpu", "invented"],
+        vec!["--emit", "llvm-ir"],
+    ] {
+        assert!(!p.build(&args).status.success(), "{args:?}");
+    }
+}
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn emits_real_assembly_and_backend_source_for_different_profiles() {
+    let p = Project::new();
+    p.config("[build]\nbackend='nasm'");
+    success(&p.build(&["--profile", "debug", "--emit", "assembly"]));
+    let before = fs::read_to_string(p.0.join("target/ConfigTest.asm")).unwrap();
+    success(&p.build(&["--profile", "release", "--emit", "assembly"]));
+    let after = fs::read_to_string(p.0.join("target/ConfigTest.asm")).unwrap();
+    assert_ne!(before, after);
+    p.config("");
+    for profile in ["debug", "release", "size", "portable", "native"] {
+        success(&p.build(&["--profile", profile, "--emit", "c"]));
+    }
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires NASM and a C linker"]
+fn profiles_compile_and_run_and_object_cache_invalidates() {
+    let p = Project::new();
+    fs::write(
+        p.0.join("code/main.ad"),
+        "fun helper() result:None { print.newline(42); } fun main() { helper(); }",
+    )
+    .unwrap();
+    for profile in [
+        "debug",
+        "release",
+        "performance",
+        "size",
+        "fast-build",
+        "ultra",
+        "safe",
+        "benchmark",
+        "portable",
+        "native",
+    ] {
+        success(&p.build(&["--profile", profile]));
+        let output = Command::new(p.0.join("target/ConfigTest"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{profile}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"42\r\n");
+    }
+    p.config("[build]\nincremental=true\ntimings=true\n");
+    success(&p.build(&[]));
+    let second = p.build(&[]);
+    success(&second);
+    assert!(String::from_utf8_lossy(&second.stderr).contains("object cache hit"));
+    fs::write(
+        p.0.join("code/main.ad"),
+        "fun main() { print.newline(43); }",
+    )
+    .unwrap();
+    let changed = p.build(&[]);
+    success(&changed);
+    assert!(!String::from_utf8_lossy(&changed.stderr).contains("object cache hit"));
+    let output = Command::new(p.0.join("target/ConfigTest"))
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"43\r\n");
+    let changed = p.build(&["-O0"]);
+    success(&changed);
+    assert!(!String::from_utf8_lossy(&changed.stderr).contains("object cache hit"));
+    fs::write(p.0.join("target/ConfigTest.o"), b"corrupt cached object").unwrap();
+    let repaired = p.build(&["-O0"]);
+    success(&repaired);
+    assert!(!String::from_utf8_lossy(&repaired.stderr).contains("object cache hit"));
+    fs::write(
+        p.0.join("code/main.ad"),
+        "pack utils; use utils:double; fun main() { print.newline(double(6)); }",
+    )
+    .unwrap();
+    fs::write(
+        p.0.join("code/utils.ad"),
+        "pub fun double(value:int) result:int { result=value*2; }",
+    )
+    .unwrap();
+    success(&p.build(&[]));
+    fs::write(
+        p.0.join("code/utils.ad"),
+        "pub fun double(value:int) result:int { result=value*3; }",
+    )
+    .unwrap();
+    let dependency = p.build(&[]);
+    success(&dependency);
+    assert!(!String::from_utf8_lossy(&dependency.stderr).contains("object cache hit"));
+    let output = Command::new(p.0.join("target/ConfigTest"))
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"18\r\n");
+}
+#[test]
+fn rejects_invalid_types_cpu_features_and_conflicting_flags() {
+    let p = Project::new();
+    for text in [
+        "[target]\navx2=true",
+        "[target]\npointer-width=32",
+        "[target]\nendianness='big'",
+        "[diagnostics]\ndebug='yes'",
+        "[build]\njobs=0",
+        "[build]\nprofile=42",
+        "[build]\ntarget='x86_64-unknown-linux-musl'\n[linker]\ndynamic=true",
+        "[linker]\nargs=['-Wl,-z,execstack']\n[security]\nnx=true",
+        "[linker]\npie=true",
+        "[security]\noverflow-checks=false",
+        "[linker]\nstatic=true\ndynamic=true",
+        "[profile.unused]\ninlining='false'",
+        "[profile.unused]\nopt-level=0\ninlining=true",
+        "[profile.unused]\nconstant-folding=false",
+    ] {
+        p.config(text);
+        assert!(!p.build(&["--print-config"]).status.success(), "{text}");
+    }
+    p.config("[build]\nbackend='c'\n[profile.default]\npeephole=true");
+    assert!(!p.build(&["--print-config"]).status.success());
+    let foreign = if cfg!(target_arch = "aarch64") {
+        "x86_64-unknown-linux-gnu"
+    } else {
+        "aarch64-unknown-linux-gnu"
+    };
+    p.config("");
+    assert!(
+        !p.build(&[
+            "--target",
+            foreign,
+            "--target-cpu",
+            "native",
+            "--print-config"
+        ])
+        .status
+        .success()
+    );
+    for args in [
+        vec!["-O0", "--opt-level", "2"],
+        vec!["--profile"],
+        vec!["--profile", "missing"],
+        vec!["--lto", "fat"],
+    ] {
+        assert!(!p.build(&args).status.success(), "{args:?}");
+    }
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires NASM, a C linker, and readelf"]
+fn linker_security_options_reach_the_real_linker() {
+    let p = Project::new();
+    p.config("[linker]\nmode='gnu'\nrelro=true\nimmediate-binding=true\n[security]\nnx=true\n");
+    success(&p.build(&[]));
+    let output = Command::new("readelf")
+        .args(["-l", "-d"])
+        .arg(p.0.join("target/ConfigTest"))
+        .output()
+        .unwrap();
+    let text = success(&output);
+    assert!(text.contains("GNU_RELRO"), "{text}");
+    assert!(text.contains("BIND_NOW"), "{text}");
+    let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+        .arg("build")
+        .arg(&p.0)
+        .args(["--linker", "lld"])
+        .env("PATH", "")
+        .env("ADAMANTIUM_NASM", "/usr/bin/nasm")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("requested linker 'ld.lld' is unavailable")
+    );
+}
+#[test]
+fn rejects_backend_output_mismatches_and_an_active_build_lock() {
+    let p = Project::new();
+    p.config("[build]\nbackend='nasm'\n[diagnostics]\nemit='c'\n");
+    assert!(!p.build(&["--print-config"]).status.success());
+    p.config("");
+    fs::create_dir(p.0.join("target")).unwrap();
+    fs::write(p.0.join(".adamantium-build-lock"), "another build").unwrap();
+    let output = p.build(&["--emit", "c"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("another build"));
+}
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn inlining_switch_changes_real_generated_assembly() {
+    let p = Project::new();
+    fs::write(
+        p.0.join("code/main.ad"),
+        "fun helper() result:None { print.newline(7); } fun main() { helper(); }",
+    )
+    .unwrap();
+    p.config("[build]\nbackend='nasm'\n[profile.custom]\ninherits='release'\ninlining=false\n");
+    success(&p.build(&["--profile", "custom", "--emit", "assembly"]));
+    let calls = fs::read_to_string(p.0.join("target/ConfigTest.asm")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.starts_with("ad_fun_") && line.ends_with(':'))
+            .count(),
+        2
+    );
+    p.config("[build]\nbackend='nasm'\n[profile.custom]\ninherits='release'\ninlining=true\n");
+    success(&p.build(&["--profile", "custom", "--emit", "assembly"]));
+    let inlined = fs::read_to_string(p.0.join("target/ConfigTest.asm")).unwrap();
+    assert_eq!(
+        inlined
+            .lines()
+            .filter(|line| line.starts_with("ad_fun_") && line.ends_with(':'))
+            .count(),
+        1
+    );
+}
