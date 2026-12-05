@@ -352,9 +352,21 @@ fn native_main_command_line_arguments() {
 
     let required_string = Project::new("fun main(text:string){print.newline(text);}");
     let output = required_string.run();
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"\r\n");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("missing required argument '--text'"));
+
+    let output = Command::new(required_string.0.join("target/NativeTest.exe"))
+        .args(["--text", "hello"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"hello\r\n");
 }
 
 #[test]
