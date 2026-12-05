@@ -28,6 +28,16 @@ fn cross_compiles_language_to_each_target_object_format() {
         "objects",
         r#"fun twice(a:int) r:int { r=a*2; } fun main() { var text=input("Name: "); print.newline(text); var items=List[2,3]; for item in items { print.newline(twice(item)); } }"#,
     );
+    // Object emission must not depend on host libc headers or a target SDK.
+    let headers = project.0.join("headers");
+    fs::create_dir_all(&headers).unwrap();
+    for header in ["stdint.h", "stddef.h"] {
+        fs::write(
+            headers.join(header),
+            "#error unexpected system header dependency\n",
+        )
+        .unwrap();
+    }
     for (triple, extension, magic, machine_offset, machine) in [
         (
             "aarch64-unknown-linux-gnu",
@@ -88,6 +98,7 @@ fn cross_compiles_language_to_each_target_object_format() {
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
             .env("ADAMANTIUM_NASM", "adamantium-no-nasm-installed")
+            .env("CPATH", &headers)
             .args([
                 "build",
                 project.0.to_str().unwrap(),
