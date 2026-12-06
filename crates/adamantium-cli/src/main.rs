@@ -135,6 +135,7 @@ impl adamantium_testing::LanguageCompiler for CliLanguageCompiler {
 const HELP: &str = "Adamantium compiler\n\
 Usage:\n\
   adamantium check [PROJECT_DIRECTORY]\n\
+  adamantium architecture [PROJECT_DIRECTORY]\n\
   adamantium doctor [PROJECT_DIRECTORY]\n\
   adamantium fmt [PROJECT_DIRECTORY]\n\
   adamantium install [PROJECT_DIRECTORY]\n\
@@ -184,6 +185,7 @@ enum Action {
     Help,
     Version,
     Check(PathBuf),
+    Architecture(PathBuf),
     Doctor(PathBuf),
     Format(PathBuf),
     Install(PathBuf),
@@ -218,6 +220,10 @@ fn cli(args: Vec<OsString>) -> Result<ExitCode, String> {
         Action::Check(root) => {
             check(&root)?;
             println!("Checked {}", root.display());
+        }
+        Action::Architecture(root) => {
+            let (_, _, program) = analyze(&root)?;
+            print!("{}", optimizer::architecture::render(&program));
         }
         Action::Doctor(root) => return doctor(&root),
         Action::Format(root) => {
@@ -315,6 +321,11 @@ fn action(args: Vec<OsString>) -> Result<Action, String> {
         return Ok(Action::ConfiguredBuild(root, overrides));
     }
 
+    if first == "architecture" {
+        let root = args.next().map_or_else(current_directory, Ok)?;
+        no_more_args(args)?;
+        return Ok(Action::Architecture(root.into()));
+    }
     if first == "check" {
         let root = args.next().map_or_else(current_directory, Ok)?;
         no_more_args(args)?;

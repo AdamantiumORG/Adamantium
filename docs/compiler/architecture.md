@@ -114,3 +114,6 @@ Recommended extraction order:
 5. Code generation, NASM invocation, and linking.
 6. Project, package, WASM, and testing services.
 7. Formatter, standard library, and LSP protocol and transport.
+
+Architecture metrics and conservative generated predicate extraction are described
+in [Architecture analysis](architecture-analysis.md).

@@ -1,4 +1,5 @@
 mod analysis;
+pub(crate) mod architecture;
 mod dataflow;
 mod inline;
 mod unroll;
@@ -140,6 +141,11 @@ pub fn optimize_with_inlining(
         }
         verify::verify(&program, entry)
             .map_err(|e| format!("optimizer pass {pass:?} produced invalid IR: {e}"))?;
+    }
+    if level != Level::O0 {
+        architecture::extract(&mut program);
+        verify::verify(&program, entry)
+            .map_err(|e| format!("architecture extraction produced invalid IR: {e}"))?;
     }
     Ok(program)
 }
@@ -852,6 +858,34 @@ mod tests {
             ty,
             kind: Kind::Variable(slot),
         }
+    }
+
+    #[test]
+    fn architecture_extracts_complex_scalar_predicates_without_changing_o0() {
+        let parsed = crate::syntax::parse_modules_with_mode(
+            &[(
+                String::new(),
+                "fun main(n:int) { if n>0 && n<10 && n!=5 { print.newline(n); } }".into(),
+            )],
+            false,
+        )
+        .unwrap();
+        let input = crate::typed::check(&parsed).unwrap();
+        let baseline = optimize(input.clone(), "main", Level::O0);
+        assert_eq!(baseline.functions.len(), 1);
+        let structured = optimize(input, "main", Level::O1);
+        assert_eq!(
+            structured.functions.len(),
+            2,
+            "extract a meaningful complex predicate"
+        );
+        let Instruction::If(condition, _, _) = &structured.functions[0].instructions[0] else {
+            panic!("expected branch")
+        };
+        assert!(matches!(&condition.kind, Kind::Call(_, args) if args.len()==1));
+        let predicate = &structured.functions[1];
+        assert_eq!(predicate.parameters, 1);
+        assert_eq!(predicate.types, vec![Type::I32, Type::Bool]);
     }
 
     #[test]
