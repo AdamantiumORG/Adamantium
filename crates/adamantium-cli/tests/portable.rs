@@ -23,6 +23,47 @@ impl Drop for Project {
 }
 
 #[test]
+fn portable_constants_do_not_require_gcc_constant_macros() {
+    let project = Project::new(
+        "constants",
+        "fun main() { print.newline(18446744073709551615:u64); print.newline(-9223372036854775808:i64); }",
+    );
+    let emitted = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+        .args([
+            "build",
+            project.0.to_str().unwrap(),
+            "--target",
+            "aarch64-apple-darwin",
+            "--emit",
+            "c",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        emitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+    // Apple Clang does not provide GCC's function-like __UINT64_C macro.
+    let compiled = Command::new("clang")
+        .args([
+            "--target=aarch64-apple-darwin",
+            "-std=c11",
+            "-Werror",
+            "-U__UINT64_C",
+            "-fsyntax-only",
+        ])
+        .arg(project.0.join("target/aarch64-apple-darwin/Portable.c"))
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+}
+
+#[test]
 fn cross_compiles_language_to_each_target_object_format() {
     let project = Project::new(
         "objects",

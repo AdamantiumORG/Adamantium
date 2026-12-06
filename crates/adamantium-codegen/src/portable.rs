@@ -17,7 +17,8 @@ typedef __UINT32_TYPE__ uint32_t;
 typedef __INT32_TYPE__ int32_t;
 typedef __UINTPTR_TYPE__ uintptr_t;
 typedef __SIZE_TYPE__ size_t;
-#define UINT64_C(value) __UINT64_C(value)
+/* ULL covers every 64-bit bit pattern without compiler-specific constant macros. */
+#define UINT64_C(value) value##ULL
 extern void *memset(void*,int,size_t);
 typedef struct { uint64_t lo, hi; } V;
 typedef struct { V a,b,c,output; uint32_t operation,ty,from,line; } Request;
