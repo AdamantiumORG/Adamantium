@@ -86,3 +86,60 @@ fn production_frontend_preflight_keeps_recovering_after_nested_errors() {
             .all(|diagnostic| diagnostic.code == "E110")
     );
 }
+
+#[test]
+fn missing_semicolons_have_exact_machine_applicable_edits() {
+    let source = "fun main() {\nvar first = 10\nvar second = 20\n}";
+    let diagnostics = adamantium_compiler::frontend_diagnostics(source);
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0].code, "E111");
+    assert_eq!(diagnostics[0].span(), adamantium_lexer::Span::empty_at(27));
+    let suggestions = diagnostics
+        .iter()
+        .flat_map(|d| d.suggestions.clone())
+        .collect::<Vec<_>>();
+    let fixed = adamantium_diagnostics::apply_machine_applicable(source, &suggestions).unwrap();
+    assert_eq!(fixed, "fun main() {\nvar first = 10;\nvar second = 20;\n}");
+    assert!(adamantium_compiler::frontend_diagnostics(&fixed).is_empty());
+}
+
+#[test]
+fn unclosed_delimiter_has_a_cautious_insertion_suggestion() {
+    let source = "fun main() { print.newline(1";
+    let diagnostics = adamantium_compiler::frontend_diagnostics(source);
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[1].suggestions.len(), 1);
+    assert_eq!(diagnostics[1].suggestions[0].edits[0].replacement, ")");
+    assert_eq!(
+        diagnostics[1].suggestions[0].applicability,
+        adamantium_diagnostics::Applicability::MaybeIncorrect
+    );
+}
+
+#[test]
+fn unexpected_closing_delimiter_suggests_deleting_the_token() {
+    let source = "fun main() {}]";
+    let diagnostics = adamantium_compiler::frontend_diagnostics(source);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].suggestions.len(), 1);
+    let fixed = diagnostics[0].suggestions[0].apply(source).unwrap();
+    assert_eq!(fixed, "fun main() {}");
+    assert!(adamantium_compiler::frontend_diagnostics(&fixed).is_empty());
+}
+
+#[test]
+fn parenthesized_initializer_fix_is_inserted_after_the_closing_token() {
+    let source = "fun main() { var x = (1) }";
+    let diagnostics = adamantium_compiler::frontend_diagnostics(source);
+    let fixed = diagnostics[0].suggestions[0].apply(source).unwrap();
+    assert_eq!(fixed, "fun main() { var x = (1); }");
+}
+
+#[test]
+fn closing_delimiter_suggestion_does_not_insert_inside_a_line_comment() {
+    let source = "fun main() { // unfinished";
+    let diagnostic = adamantium_compiler::frontend_diagnostics(source).remove(0);
+    let fixed = diagnostic.suggestions[0].apply(source).unwrap();
+    assert_eq!(fixed, "fun main() { // unfinished\n}");
+    assert!(adamantium_compiler::frontend_diagnostics(&fixed).is_empty());
+}

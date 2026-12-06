@@ -1206,3 +1206,132 @@ fn generic_class_enum_arguments_preserve_enum_declarations_and_reject_decorators
     .unwrap_err();
     assert!(error.contains("enums cannot be decorated"), "{error}");
 }
+
+// Existing grammar tests compare expression shape. Location metadata is tested
+// independently; remove only that metadata before these shape assertions.
+fn parse(source: &str) -> Result<Program, String> {
+    super::parse(source).map(without_expression_locations)
+}
+
+fn parse_modules(files: &[(String, String)]) -> Result<Program, String> {
+    super::parse_modules(files).map(without_expression_locations)
+}
+
+fn parse_modules_with_mode(
+    files: &[(String, String)],
+    professional: bool,
+) -> Result<Program, String> {
+    super::parse_modules_with_mode(files, professional).map(without_expression_locations)
+}
+
+fn without_expression_locations(mut program: Program) -> Program {
+    fn expression(value: &mut Expr) {
+        if matches!(value, Expr::Spanned(_, _)) {
+            *value = std::mem::replace(value, Expr::None).into_unspanned();
+        }
+        match value {
+            Expr::Spanned(_, _) => unreachable!(),
+            Expr::Binary(_, a, b)
+            | Expr::Logical(_, a, b)
+            | Expr::Compare(_, a, b)
+            | Expr::Index(a, b, _) => {
+                expression(a);
+                expression(b);
+            }
+            Expr::Negate(value)
+            | Expr::Positive(value)
+            | Expr::Not(value)
+            | Expr::Present(value)
+            | Expr::Annotated(value, _)
+            | Expr::Cast(value, _, _)
+            | Expr::Field(value, _, _)
+            | Expr::Dereference(value, _) => expression(value),
+            Expr::Call(call) => {
+                for argument in &mut call.arguments {
+                    expression(argument);
+                }
+            }
+            Expr::Construct(_, fields) => {
+                for (_, value) in fields {
+                    expression(value);
+                }
+            }
+            Expr::List(values) => {
+                for value in values {
+                    expression(value);
+                }
+            }
+            Expr::MethodCall(value, _, arguments, _) => {
+                expression(value);
+                for argument in arguments {
+                    expression(argument);
+                }
+            }
+            Expr::Try(body) => statements(body),
+            _ => {}
+        }
+    }
+    fn statements(body: &mut [Statement]) {
+        for statement in body {
+            match statement {
+                Statement::Assign(_, value)
+                | Statement::Print(value, _)
+                | Statement::MethodCall(value)
+                | Statement::Message(value, _, _) => expression(value),
+                Statement::Assert(value, message, _) => {
+                    expression(value);
+                    if let Some(message) = message {
+                        expression(message);
+                    }
+                }
+                Statement::Call(call) => {
+                    for argument in &mut call.arguments {
+                        expression(argument);
+                    }
+                }
+                Statement::Clamp(_, a, b) | Statement::SetField(a, _, b) => {
+                    expression(a);
+                    expression(b);
+                }
+                Statement::SetIndex(a, b, c, _) => {
+                    expression(a);
+                    expression(b);
+                    expression(c);
+                }
+                Statement::If(condition, yes, no) => {
+                    expression(condition);
+                    statements(yes);
+                    statements(no);
+                }
+                Statement::While(condition, body)
+                | Statement::Until(condition, body)
+                | Statement::ForEach(_, condition, body) => {
+                    expression(condition);
+                    statements(body);
+                }
+                Statement::Loop(body) => statements(body),
+                Statement::For(_, a, b, body) => {
+                    expression(a);
+                    expression(b);
+                    statements(body);
+                }
+                Statement::Match(value, arms, fallback) => {
+                    expression(value);
+                    for (value, body) in arms {
+                        expression(value);
+                        statements(body);
+                    }
+                    if let Some(body) = fallback {
+                        statements(body);
+                    }
+                }
+                Statement::Exit(Some(value)) => expression(value),
+                _ => {}
+            }
+        }
+    }
+    for function in &mut program.functions {
+        statements(&mut function.statements);
+    }
+    program
+}

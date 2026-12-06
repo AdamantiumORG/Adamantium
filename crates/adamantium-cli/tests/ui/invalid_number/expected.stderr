@@ -1,0 +1,8 @@
+error[E100]: expected exponent digits
+  --> $DIR/code/main.ad:1:22
+   |
+  1 | fun main() { var x = 1e+; }
+   |                      ^^^
+   = context: lexical analysis
+
+error: aborting due to 1 previous error

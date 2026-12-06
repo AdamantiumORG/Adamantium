@@ -16,6 +16,7 @@ fn arithmetic_operator(character: char) -> Option<Operator> {
 
 #[derive(Clone)]
 struct Binding {
+    declaration: Position,
     slot: usize,
     initialized: bool,
     changeable: bool,
@@ -59,7 +60,9 @@ struct Decorator {
     excluded: bool,
     position: Position,
 }
-struct Parser {
+struct Parser<'src> {
+    files: &'src [(String, String)],
+    report: &'src super::diagnostics::DiagnosticReport,
     professional: bool,
     tokens: Vec<(Token, Position)>,
     cursor: usize,
@@ -441,11 +444,32 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
     generated_classes.extend(rewritten);
     generated_classes.extend(generated_functions);
     let mut rewritten = generated_classes;
-    rewritten.push(end_token.unwrap_or((Token::End, Position { line: 1, column: 1 })));
+    rewritten.push(end_token.unwrap_or((
+        Token::End,
+        Position {
+            span: Default::default(),
+            module: 0,
+            line: 1,
+            column: 1,
+        },
+    )));
     Ok(rewritten)
 }
 
-impl Parser {
+impl Parser<'_> {
+    fn record_diagnostic(
+        &self,
+        position: Position,
+        diagnostic: adamantium_diagnostics::Diagnostic,
+    ) {
+        if let Some((module, _)) = self.files.get(position.module) {
+            *self.report.borrow_mut() = Some(super::diagnostics::LocatedDiagnostic {
+                module: module.clone(),
+                diagnostic,
+            });
+        }
+    }
+
     fn peek(&self) -> &Token {
         &self.tokens[self.cursor].0
     }
@@ -481,6 +505,31 @@ impl Parser {
         if self.take(expected.clone()) {
             Ok(())
         } else {
+            if expected == Token::Symbol(';') && self.cursor > 0 {
+                use adamantium_diagnostics::{
+                    Applicability, Diagnostic, Edit, Severity, Stage, Suggestion,
+                };
+                let previous = self.tokens[self.cursor - 1].1;
+                let span = adamantium_ir::Span::empty_at(previous.span.end);
+                self.record_diagnostic(
+                    previous,
+                    Diagnostic::at_stage(
+                        Stage::Parsing,
+                        Severity::Error,
+                        "E111",
+                        "expected `;` after statement",
+                        span,
+                    )
+                    .with_suggestion(Suggestion {
+                        message: "add a semicolon".into(),
+                        applicability: Applicability::MachineApplicable,
+                        edits: vec![Edit {
+                            span,
+                            replacement: ";".into(),
+                        }],
+                    }),
+                );
+            }
             Err(self
                 .position()
                 .error(format!("expected {expected:?}, found {:?}", self.peek())))
@@ -567,6 +616,20 @@ impl Parser {
                 && !self.bindings.contains_key(name)
                 && !self.symbol_aliases.contains_key(name))
         {
+            let mut diagnostic = adamantium_diagnostics::Diagnostic::at_stage(
+                adamantium_diagnostics::Stage::NameResolution,
+                adamantium_diagnostics::Severity::Error,
+                "E202",
+                format!("variable '{name}' is already declared in this scope"),
+                position.span,
+            );
+            if let Some(binding) = self.bindings.get(name)
+                && binding.declaration.module == position.module
+            {
+                diagnostic =
+                    diagnostic.with_secondary(binding.declaration.span, "first declared here");
+            }
+            self.record_diagnostic(position, diagnostic);
             return Err(position.error(format!(
                 "variable '{name}' is already declared in this scope"
             )));
@@ -665,6 +728,7 @@ impl Parser {
         self.bindings.insert(
             name,
             Binding {
+                declaration: position,
                 slot,
                 initialized,
                 changeable,
@@ -798,6 +862,30 @@ impl Parser {
             } else if self.out_of_scope_variables.contains(name) {
                 position.error(format!("variable '{name}' is out of scope"))
             } else {
+                use adamantium_diagnostics::{
+                    Applicability, Diagnostic, Edit, Severity, Stage, Suggestion,
+                };
+                let span = position.span;
+                let mut diagnostic = Diagnostic::at_stage(
+                    Stage::NameResolution,
+                    Severity::Error,
+                    "E201",
+                    format!("cannot find value `{name}` in this scope"),
+                    span,
+                );
+                if let Some(candidate) =
+                    super::diagnostics::similar_name(name, self.bindings.keys().map(String::as_str))
+                {
+                    diagnostic = diagnostic.with_suggestion(Suggestion {
+                        message: format!("a variable with a similar name exists: `{candidate}`"),
+                        applicability: Applicability::MaybeIncorrect,
+                        edits: vec![Edit {
+                            span,
+                            replacement: candidate.to_owned(),
+                        }],
+                    });
+                }
+                self.record_diagnostic(position, diagnostic);
                 position.error(format!("variable '{name}' is not declared"))
             }
         })?;
@@ -921,7 +1009,7 @@ impl Parser {
                     if value.contains(['.', 'e', 'E']) {
                         let decimal = Expr::Decimal(format!("-{value}"));
                         self.next();
-                        return self.expression_tail(decimal, min_precedence);
+                        return self.finish_expression(decimal, min_precedence, position);
                     }
                     let number = format!("-{value}")
                         .parse()
@@ -942,7 +1030,7 @@ impl Parser {
             }
             Token::Word(name) => {
                 if let Some(query) = self.alias_query(&name, position)? {
-                    return self.expression_tail(query, min_precedence);
+                    return self.finish_expression(query, min_precedence, position);
                 }
                 let name = match self.symbol_aliases.get(&name) {
                     Some(
@@ -989,8 +1077,22 @@ impl Parser {
             }
             _ => return Err(position.error("expected an expression")),
         };
-        self.expression_tail(left, min_precedence)
+        self.finish_expression(left, min_precedence, position)
     }
+
+    fn finish_expression(
+        &mut self,
+        left: Expr,
+        min_precedence: u8,
+        mut position: Position,
+    ) -> Result<Expr, String> {
+        let expression = self.expression_tail(left, min_precedence)?;
+        if self.cursor > 0 {
+            position.span.end = self.tokens[self.cursor - 1].1.span.end;
+        }
+        Ok(Expr::Spanned(Box::new(expression), position))
+    }
+
     fn expression_tail(&mut self, mut left: Expr, min_precedence: u8) -> Result<Expr, String> {
         while self.take(Token::Symbol('[')) {
             let position = self.position();
@@ -1010,7 +1112,7 @@ impl Parser {
                 return Err(position.error("expected a name after '.'"));
             };
             if member == "offset" || member == "get_offset" {
-                let Expr::Variable(slot) = left else {
+                let Expr::Variable(slot) = left.into_unspanned() else {
                     return Err(position.error("offset can only reference a local variable"));
                 };
                 if member == "get_offset" {
@@ -1030,7 +1132,7 @@ impl Parser {
                 self.symbol(')')?;
                 left = Expr::Cast(Box::new(left), ty, position);
             } else if self.take(Token::Symbol('(')) {
-                if let Expr::Variable(slot) = &left
+                if let Expr::Variable(slot) = left.unspanned()
                     && self
                         .bindings
                         .values()
@@ -1185,6 +1287,32 @@ impl Parser {
                 } else {
                     !self.professional
                 };
+                if self.peek() == &Token::Symbol('=') {
+                    use adamantium_diagnostics::{
+                        Applicability, Diagnostic, Edit, Severity, Stage, Suggestion,
+                    };
+                    let missing = self.position();
+                    self.record_diagnostic(
+                        missing,
+                        Diagnostic::at_stage(
+                            Stage::Parsing,
+                            Severity::Error,
+                            "E113",
+                            "expected a variable name before `=`",
+                            missing.span,
+                        )
+                        .with_help("replace the placeholder with a meaningful variable name")
+                        .with_suggestion(Suggestion {
+                            message: "give the variable a name".into(),
+                            applicability: Applicability::HasPlaceholders,
+                            edits: vec![Edit {
+                                span: adamantium_ir::Span::empty_at(missing.span.start),
+                                replacement: "name ".into(),
+                            }],
+                        }),
+                    );
+                    return Err(missing.error("expected a variable name before '='"));
+                }
                 let name = self.name()?;
                 self.symbol('=')?;
                 if let Some(target) = self.bare_function_target(&name) {
@@ -1223,7 +1351,7 @@ impl Parser {
                 ) && method == "as_variable"
                 {
                     let source = source.clone();
-                    let source_slot = self.variable(&source, true, position)?;
+                    let source_slot = self.variable(&source, true, self.position())?;
                     self.next();
                     self.next();
                     self.next();
@@ -1238,6 +1366,7 @@ impl Parser {
                     self.bindings.insert(
                         name,
                         Binding {
+                            declaration: position,
                             slot: source_slot,
                             initialized: true,
                             changeable: changeable && source_binding.changeable,
@@ -1417,6 +1546,7 @@ impl Parser {
                         self.bindings.insert(
                             name,
                             Binding {
+                                declaration: binding.declaration,
                                 slot: new_slot,
                                 initialized: true,
                                 changeable: true,
@@ -1445,6 +1575,7 @@ impl Parser {
                         self.bindings.insert(
                             name,
                             Binding {
+                                declaration: binding.declaration,
                                 slot: new_slot,
                                 initialized: true,
                                 changeable: binding.changeable,
@@ -1471,11 +1602,12 @@ impl Parser {
                             if member == "sync" {
                                 return Err(position.error("sync does not accept a target"));
                             }
+                            let target_position = self.position();
                             let target_name = self.name()?;
                             if target_name == name {
                                 return Err(position.error("an alias cannot reattach to itself"));
                             }
-                            let target = self.variable(&target_name, true, position)?;
+                            let target = self.variable(&target_name, true, target_position)?;
                             self.symbol(')')?;
                             target
                         };
@@ -1515,6 +1647,7 @@ impl Parser {
                             self.bindings.insert(
                                 name,
                                 Binding {
+                                    declaration: binding.declaration,
                                     slot: new_slot,
                                     initialized: true,
                                     changeable: binding.changeable,
@@ -1606,6 +1739,32 @@ impl Parser {
                     self.bindings.get_mut(&name).unwrap().initialized = true;
                     Statement::Assign(slot, value)
                 }
+            }
+            Token::Symbol(';') => {
+                use adamantium_diagnostics::{
+                    Applicability, Diagnostic, Edit, Severity, Stage, Suggestion,
+                };
+                let span = position.span;
+                self.record_diagnostic(
+                    position,
+                    Diagnostic::at_stage(
+                        Stage::Parsing,
+                        Severity::Error,
+                        "E112",
+                        "unexpected semicolon",
+                        span,
+                    )
+                    .with_primary_message("unexpected token")
+                    .with_suggestion(Suggestion {
+                        message: "remove the extra semicolon".into(),
+                        applicability: Applicability::MachineApplicable,
+                        edits: vec![Edit {
+                            span,
+                            replacement: String::new(),
+                        }],
+                    }),
+                );
+                return Err(position.error("unexpected semicolon"));
             }
             _ => return Err(position.error("expected a statement")),
         };
@@ -2359,9 +2518,18 @@ pub fn parse_modules(files: &[(String, String)]) -> Result<Program, String> {
     parse_modules_with_mode(files, false)
 }
 
+#[allow(dead_code)]
 pub fn parse_modules_with_mode(
     files: &[(String, String)],
     professional: bool,
+) -> Result<Program, String> {
+    parse_modules_with_report(files, professional, &Default::default())
+}
+
+pub fn parse_modules_with_report(
+    files: &[(String, String)],
+    professional: bool,
+    report: &super::diagnostics::DiagnosticReport,
 ) -> Result<Program, String> {
     for (module, source) in [
         ("std/io", include_str!("../stdlib/io.ad")),
@@ -2377,13 +2545,16 @@ pub fn parse_modules_with_mode(
         {
             let mut files = files.to_vec();
             files.push((module.into(), source.into()));
-            return parse_modules_with_mode(&files, professional);
+            return parse_modules_with_report(&files, professional, report);
         }
     }
     let mut token_files = Vec::new();
     let mut exports = HashMap::new();
-    for (module, source) in files {
-        let tokens = lex(source)?;
+    for (module_index, (module, source)) in files.iter().enumerate() {
+        let mut tokens = lex(source)?;
+        for (_, position) in &mut tokens {
+            position.module = module_index;
+        }
         let mut depth = 0;
         for index in 0..tokens.len().saturating_sub(1) {
             match &tokens[index].0 {
@@ -2649,18 +2820,38 @@ pub fn parse_modules_with_mode(
             index += 1;
         }
     }
-    combined.push((Token::End, Position { line: 1, column: 1 }));
-    parse_tokens(combined, professional)
+    combined.push((
+        Token::End,
+        Position {
+            span: Default::default(),
+            module: 0,
+            line: 1,
+            column: 1,
+        },
+    ));
+    parse_tokens(combined, professional, files, report)
 }
 
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Program, String> {
-    parse_tokens(lex(source)?, false)
+    parse_tokens(
+        lex(source)?,
+        false,
+        &[(String::new(), source.to_owned())],
+        &Default::default(),
+    )
 }
 
-fn parse_tokens(tokens: Vec<(Token, Position)>, professional: bool) -> Result<Program, String> {
+fn parse_tokens(
+    tokens: Vec<(Token, Position)>,
+    professional: bool,
+    files: &[(String, String)],
+    report: &super::diagnostics::DiagnosticReport,
+) -> Result<Program, String> {
     let tokens = expand_generics(tokens)?;
     let mut parser = Parser {
+        files,
+        report,
         professional,
         tokens,
         cursor: 0,
@@ -2913,6 +3104,7 @@ fn parse_tokens(tokens: Vec<(Token, Position)>, professional: bool) -> Result<Pr
 }
 fn validate_expr(expr: &Expr, signatures: &HashMap<String, (usize, usize)>) -> Result<(), String> {
     match expr {
+        Expr::Spanned(value, _) => validate_expr(value, signatures),
         Expr::Call(call) => validate_call(call, signatures),
         Expr::Binary(_, left, right)
         | Expr::Compare(_, left, right)

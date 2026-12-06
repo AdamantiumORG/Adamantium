@@ -202,6 +202,20 @@ pub fn load_modules<F>(code: &Path, dependencies: F) -> Result<Vec<(String, Stri
 where
     F: Fn(&str) -> Result<Vec<String>, String>,
 {
+    load_modules_with_paths(code, |path, source| {
+        dependencies(source).map_err(|error| format!("{}:{error}", path.display()))
+    })
+}
+
+/// Loads modules while giving the dependency scanner the source's actual path.
+/// Callback errors already carry their diagnostic context and are preserved.
+pub fn load_modules_with_paths<F>(
+    code: &Path,
+    dependencies: F,
+) -> Result<Vec<(String, String)>, String>
+where
+    F: Fn(&Path, &str) -> Result<Vec<String>, String>,
+{
     fn visit<F>(
         module: &str,
         code: &Path,
@@ -211,7 +225,7 @@ where
         result: &mut Vec<(String, String)>,
     ) -> Result<(), String>
     where
-        F: Fn(&str) -> Result<Vec<String>, String>,
+        F: Fn(&Path, &str) -> Result<Vec<String>, String>,
     {
         if loaded.contains(module) {
             return Ok(());
@@ -249,7 +263,7 @@ where
             )
         })?;
         visiting.push(module.to_owned());
-        for dependency in dependencies(&source).map_err(|e| format!("{}:{e}", path.display()))? {
+        for dependency in dependencies(&path, &source)? {
             visit(&dependency, code, dependencies, visiting, loaded, result)?;
         }
         visiting.pop();

@@ -1,3 +1,17 @@
+static COLOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_color(enabled: bool) {
+    COLOR.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn warning_text(warning: &str) -> String {
+    if COLOR.load(std::sync::atomic::Ordering::Relaxed) {
+        format!("\x1b[33m{warning}\x1b[0m")
+    } else {
+        warning.to_owned()
+    }
+}
+
 use crate::syntax::{Call, Expr, Program, Statement};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -42,31 +56,46 @@ fn render_error(error: &str) -> String {
     rendered
 }
 
+pub fn render_diagnostics(
+    diagnostics: &[adamantium_diagnostics::Diagnostic],
+    path: &Path,
+    source: &str,
+) -> Vec<String> {
+    let path = path.display().to_string();
+    let renderer = adamantium_diagnostics::Renderer::new(&path, source, false);
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            format!(
+                "{}\n   = context: {}",
+                renderer.render(diagnostic),
+                diagnostic_stage_name(diagnostic.stage)
+            )
+        })
+        .collect()
+}
+
 pub fn render_diagnostic(
     diagnostic: &adamantium_diagnostics::Diagnostic,
     path: &Path,
     source: &str,
 ) -> String {
-    let level = match diagnostic.severity {
-        adamantium_diagnostics::Severity::Error => "error",
-        adamantium_diagnostics::Severity::Warning => "warning",
-    };
-    let mut rendered = format!("{level}[{}]: {}", diagnostic.code, diagnostic.message);
-    render_label(&mut rendered, path, source, &diagnostic.primary, true);
-    for label in &diagnostic.secondary {
-        render_label(&mut rendered, path, source, label, false);
-    }
-    rendered.push_str(&format!(
-        "\n   = context: {}",
+    let path = path.display().to_string();
+    render_indexed(
+        diagnostic,
+        &adamantium_diagnostics::Renderer::new(&path, source, false),
+    )
+}
+
+pub fn render_indexed(
+    diagnostic: &adamantium_diagnostics::Diagnostic,
+    renderer: &adamantium_diagnostics::Renderer<'_>,
+) -> String {
+    format!(
+        "{}\n   = context: {}",
+        renderer.render(diagnostic),
         diagnostic_stage_name(diagnostic.stage)
-    ));
-    for note in &diagnostic.notes {
-        rendered.push_str(&format!("\n   = note: {note}"));
-    }
-    if let Some(help) = &diagnostic.help {
-        rendered.push_str(&format!("\n   = help: {help}"));
-    }
-    rendered
+    )
 }
 
 fn diagnostic_stage_name(stage: adamantium_diagnostics::Stage) -> &'static str {
@@ -79,46 +108,6 @@ fn diagnostic_stage_name(stage: adamantium_diagnostics::Stage) -> &'static str {
         adamantium_diagnostics::Stage::Project => "project configuration",
         adamantium_diagnostics::Stage::Package => "package management",
     }
-}
-
-fn render_label(
-    rendered: &mut String,
-    path: &Path,
-    source: &str,
-    label: &adamantium_diagnostics::Label,
-    primary: bool,
-) {
-    let Some((line, column, text, width)) = span_line(source, label.span) else {
-        return;
-    };
-    let marker = if primary { '^' } else { '-' };
-    rendered.push_str(&format!(
-        "\n  --> {}:{line}:{column}\n   |\n{line:>3} | {text}\n   | {}{}",
-        path.display(),
-        " ".repeat(column.saturating_sub(1)),
-        marker.to_string().repeat(width.max(1))
-    ));
-    if let Some(message) = &label.message {
-        rendered.push(' ');
-        rendered.push_str(message);
-    }
-}
-
-fn span_line(source: &str, span: adamantium_ir::Span) -> Option<(usize, usize, &str, usize)> {
-    let start = usize::try_from(span.start).ok()?.min(source.len());
-    let end = usize::try_from(span.end).ok()?.min(source.len());
-    if !source.is_char_boundary(start) || !source.is_char_boundary(end) {
-        return None;
-    }
-    let before = source.get(..start)?;
-    let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
-    let line_start = before.rfind('\n').map_or(0, |offset| offset + 1);
-    let line_end = source[start..]
-        .find('\n')
-        .map_or(source.len(), |offset| start + offset);
-    let column = source.get(line_start..start)?.chars().count() + 1;
-    let width = source.get(start..end)?.chars().count();
-    Some((line, column, source.get(line_start..line_end)?, width))
 }
 
 fn classify(error: &str) -> (&'static str, &'static str) {
@@ -191,7 +180,44 @@ fn source_location(error: &str) -> Option<(&str, usize, usize, &str)> {
     None
 }
 
+pub struct Warning {
+    pub position: crate::syntax::Position,
+    pub diagnostic: adamantium_diagnostics::Diagnostic,
+}
+
+impl Warning {
+    fn new(
+        position: crate::syntax::Position,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            position,
+            diagnostic: adamantium_diagnostics::Diagnostic::at_stage(
+                adamantium_diagnostics::Stage::SemanticAnalysis,
+                adamantium_diagnostics::Severity::Warning,
+                code,
+                message,
+                position.span,
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
 pub fn warnings(program: &Program) -> Vec<String> {
+    warning_reports(program)
+        .into_iter()
+        .map(|warning| {
+            warning.position.error(format!(
+                "warning[{}]: {}",
+                warning.diagnostic.code, warning.diagnostic.message
+            ))
+        })
+        .collect()
+}
+
+pub fn warning_reports(program: &Program) -> Vec<Warning> {
     let mut warnings = Vec::new();
     let mut graph = HashMap::new();
     for function in &program.functions {
@@ -204,9 +230,11 @@ pub fn warnings(program: &Program) -> Vec<String> {
             deprecated_alias_warnings(statement, &mut warnings);
             if returned {
                 if !warned_unreachable {
-                    warnings.push(
-                        position.error("warning[W001]: unreachable code after program termination"),
-                    );
+                    warnings.push(Warning::new(
+                        *position,
+                        "W001",
+                        "unreachable code after program termination",
+                    ));
                     warned_unreachable = true;
                 }
                 continue;
@@ -313,10 +341,11 @@ pub fn warnings(program: &Program) -> Vec<String> {
                 } else {
                     "variable"
                 };
-                warnings.push(position.error(format!(
-                    "warning[W002]: unused {kind} '{name}' in function '{}'",
-                    function.name
-                )));
+                warnings.push(Warning::new(
+                    *position,
+                    "W002",
+                    format!("unused {kind} '{name}' in function '{}'", function.name),
+                ));
             }
         }
         graph.insert(function.name.as_str(), calls);
@@ -345,10 +374,14 @@ pub fn warnings(program: &Program) -> Vec<String> {
             && !function.name.starts_with("admod__std__io__")
             && !function.name.starts_with("admod__std__collections__")
         {
-            warnings.push(function.position.error(format!(
-                "warning[W003]: unused function '{}' (not reachable from main)",
-                function.name
-            )));
+            warnings.push(Warning::new(
+                function.position,
+                "W003",
+                format!(
+                    "unused function '{}' (not reachable from main)",
+                    function.name
+                ),
+            ));
         }
     }
     warnings
@@ -356,6 +389,7 @@ pub fn warnings(program: &Program) -> Vec<String> {
 
 fn visit(expr: &Expr, reads: &mut HashSet<usize>, calls: &mut HashSet<String>) {
     match expr {
+        Expr::Spanned(value, _) => visit(value, reads, calls),
         Expr::Variable(slot) => {
             reads.insert(*slot);
         }
@@ -502,11 +536,27 @@ fn visit_statement(
     }
 }
 
-fn deprecated_alias_warnings(statement: &Statement, warnings: &mut Vec<String>) {
+fn deprecated_alias_warnings(statement: &Statement, warnings: &mut Vec<Warning>) {
     match statement {
-        Statement::Disconnect(_, _, Some(position)) => warnings.push(
-            position.error("warning[W004]: 'disconect' is deprecated; use 'disconnect' instead"),
-        ),
+        Statement::Disconnect(_, _, Some(position)) => {
+            let mut warning = Warning::new(
+                *position,
+                "W004",
+                "'disconect' is deprecated; use 'disconnect' instead",
+            );
+            warning
+                .diagnostic
+                .suggestions
+                .push(adamantium_diagnostics::Suggestion {
+                    message: "use the supported spelling `disconnect`".into(),
+                    applicability: adamantium_diagnostics::Applicability::MachineApplicable,
+                    edits: vec![adamantium_diagnostics::Edit {
+                        span: position.span,
+                        replacement: "disconnect".into(),
+                    }],
+                });
+            warnings.push(warning);
+        }
         Statement::If(_, yes, no) => {
             for statement in yes.iter().chain(no) {
                 deprecated_alias_warnings(statement, warnings);
@@ -543,9 +593,64 @@ fn visit_call(call: &Call, reads: &mut HashSet<usize>, calls: &mut HashSet<Strin
     }
 }
 
+/// Apply color after the CLI has chosen its terminal policy. Structured
+/// diagnostics have already been rendered; source context stays uncolored.
+pub fn colorize(rendered: &str) -> String {
+    let mut indicator_color = 31;
+    rendered
+        .lines()
+        .map(|line| {
+            if line.starts_with("warning[") {
+                indicator_color = 33;
+            }
+            if line.starts_with("error[") {
+                indicator_color = 31;
+            }
+            let color = if line.starts_with("error[")
+                || line.starts_with("error:")
+                || line.starts_with("   - ")
+            {
+                Some(31)
+            } else if line.starts_with("warning[") {
+                Some(33)
+            } else if line.starts_with("   + ") {
+                Some(32)
+            } else if line.trim_start().starts_with("= help:") {
+                Some(36)
+            } else {
+                None
+            };
+            match color {
+                Some(color) => format!("\x1b[{color}m{line}\x1b[0m"),
+                None => {
+                    if let Some((prefix, marker)) = line.split_once("| ")
+                        && prefix.trim().is_empty()
+                        && marker.trim_start().starts_with(['^', '-'])
+                    {
+                        format!("{prefix}| \x1b[{indicator_color}m{marker}\x1b[0m")
+                    } else {
+                        line.to_owned()
+                    }
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_secondary_warning_markers_without_coloring_source() {
+        let rendered = colorize("warning[W001]: test\n  1 | ^source\n   | --- secondary");
+        assert!(
+            rendered.contains("   | \x1b[33m--- secondary\x1b[0m"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("  1 | ^source\n"), "{rendered}");
+    }
 
     #[test]
     fn renders_codes_context_highlights_and_suggestions() {
@@ -606,6 +711,25 @@ mod tests {
         crate::typed::check(&program).unwrap();
         warnings(&program)
     }
+    #[test]
+    fn deprecated_spelling_has_a_machine_applicable_replacement() {
+        let source = "fun main() { var source=1; var alias=source.as_variable; alias.disconect; print.newline(alias); }";
+        let program = crate::syntax::parse(source).unwrap();
+        let reports = warning_reports(&program);
+        let warning = reports
+            .iter()
+            .find(|report| report.diagnostic.code == "W004")
+            .unwrap();
+        assert_eq!(warning.diagnostic.suggestions.len(), 1);
+        let fixed = warning.diagnostic.suggestions[0].apply(source).unwrap();
+        assert!(fixed.contains("alias.disconnect;"));
+        assert!(
+            analyze(&fixed)
+                .iter()
+                .all(|warning| !warning.contains("W004"))
+        );
+    }
+
     #[test]
     fn warns_when_the_legacy_disconect_spelling_is_used() {
         let result = analyze(

@@ -1,0 +1,12 @@
+error[E201]: cannot find value `sourc` in this scope
+  --> $DIR/code/main.ad:1:42
+   |
+  1 | fun main() { var source = 1; var alias = sourc.as_variable; }
+   |                                          ^^^^^
+   = help: a variable with a similar name exists: `source` [MaybeIncorrect]
+   |
+   - fun main() { var source = 1; var alias = sourc.as_variable; }
+   + fun main() { var source = 1; var alias = source.as_variable; }
+   = context: name and access resolution
+
+error: aborting due to 1 previous error

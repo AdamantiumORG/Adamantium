@@ -25,6 +25,7 @@ pub enum Comparison {
 }
 #[derive(Debug)]
 pub enum Expr {
+    Spanned(Box<Expr>, Position),
     Integer(i128),
     Decimal(String),
     String(Vec<u8>),
@@ -51,6 +52,22 @@ pub enum Expr {
     Offset(usize),
     Dereference(Box<Expr>, Position),
 }
+impl Expr {
+    pub fn unspanned(&self) -> &Self {
+        match self {
+            Self::Spanned(value, _) => value.unspanned(),
+            value => value,
+        }
+    }
+
+    pub fn into_unspanned(self) -> Self {
+        match self {
+            Self::Spanned(value, _) => value.into_unspanned(),
+            value => value,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Call {
     pub name: String,

@@ -1,0 +1,1 @@
+fun main() { f(); } fun f(x:int) r:None {}

@@ -1,0 +1,12 @@
+error[E111]: expected `;` after statement
+  --> $DIR/code/main.ad:2:36
+   |
+  2 | fun main() { var _username = "adam" } //~ ERROR expected `;` after statement
+   |                                    ^
+   = help: add a semicolon [MachineApplicable]
+   |
+   - fun main() { var _username = "adam" } //~ ERROR expected `;` after statement
+   + fun main() { var _username = "adam"; } //~ ERROR expected `;` after statement
+   = context: syntax analysis
+
+error: aborting due to 1 previous error

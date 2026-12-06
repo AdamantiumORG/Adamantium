@@ -1,0 +1,21 @@
+error[E110]: unclosed delimiter '{'
+  --> $DIR/code/main.ad:1:12
+   |
+  1 | fun main() { print.newline(1
+   |            ^
+   = help: add a closing `}` [MaybeIncorrect]
+   |
+   + }
+   = context: syntax analysis
+
+error[E110]: unclosed delimiter '('
+  --> $DIR/code/main.ad:1:27
+   |
+  1 | fun main() { print.newline(1
+   |                           ^
+   = help: add a closing `)` [MaybeIncorrect]
+   |
+   + )
+   = context: syntax analysis
+
+error: aborting due to 2 previous errors

@@ -1,0 +1,12 @@
+error[E112]: unexpected semicolon
+  --> $DIR/code/main.ad:2:29
+   |
+  2 | fun main() { var _value = 1;; } //~ ERROR unexpected semicolon
+   |                             ^ unexpected token
+   = help: remove the extra semicolon [MachineApplicable]
+   |
+   - fun main() { var _value = 1;; } //~ ERROR unexpected semicolon
+   + fun main() { var _value = 1; } //~ ERROR unexpected semicolon
+   = context: syntax analysis
+
+error: aborting due to 1 previous error

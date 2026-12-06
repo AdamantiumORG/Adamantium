@@ -1,0 +1,6 @@
+warning[W002]: unused variable 'unused' in function 'main'
+  --> $DIR/code/main.ad:2:14
+   |
+  2 | fun main() { var unused = 1; } //~ WARNING unused variable 'unused' in function 'main'
+   |              ^^^
+   = context: semantic analysis

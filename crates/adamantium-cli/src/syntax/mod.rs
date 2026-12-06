@@ -6,8 +6,12 @@ mod tokens;
 
 #[allow(unused_imports)]
 pub use ast::*;
+#[allow(unused_imports)]
+pub use diagnostics::{DiagnosticReport, LocatedDiagnostic, Position};
 #[cfg(test)]
 pub use parser::parse_modules;
+#[allow(unused_imports)]
+pub use parser::parse_modules_with_report;
 #[allow(unused_imports)]
 pub use parser::{module_dependencies, package_dependencies, parse_modules_with_mode};
 

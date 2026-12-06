@@ -1,0 +1,2 @@
+//@ check-pass
+fun main() { var unused = 1; } //~ WARNING unused variable 'unused' in function 'main'

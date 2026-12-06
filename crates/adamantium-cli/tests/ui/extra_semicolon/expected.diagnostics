@@ -1,0 +1,3 @@
+Error E112 40..41 unexpected semicolon
+  MachineApplicable: remove the extra semicolon
+    40..41 => ""

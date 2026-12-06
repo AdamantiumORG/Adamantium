@@ -1,0 +1,8 @@
+error[E100]: unexpected character '@'
+  --> $DIR/code/main.ad:1:14
+   |
+  1 | fun main() { @; } //~ ERROR unexpected character '@'
+   |              ^
+   = context: lexical analysis
+
+error: aborting due to 1 previous error

@@ -1,0 +1,2 @@
+fun main() { var = 10; } //~ ERROR expected a variable name before `=`
+//~^ HELP replace the placeholder with a meaningful variable name

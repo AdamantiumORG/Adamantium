@@ -1,0 +1,8 @@
+error[E100]: unterminated string
+  --> $DIR/code/main.ad:1:22
+   |
+  1 | fun main() { var x = "hello
+   |                      ^^^^^^
+   = context: lexical analysis
+
+error: aborting due to 1 previous error

@@ -1,0 +1,3 @@
+Error E110 11..12 unclosed delimiter '{'
+  MaybeIncorrect: add a closing `}`
+    13..13 => "}"

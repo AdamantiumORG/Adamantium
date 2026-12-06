@@ -1,3 +1,3 @@
-error[E100]
+error[E111]
 program.ad:1
-expected Symbol(';')
+expected `;` after variable declaration

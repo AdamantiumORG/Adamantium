@@ -18,6 +18,7 @@ dependencies = [
  "adamantium-diagnostics",
  "adamantium-fmt",
  "adamantium-ir",
+ "adamantium-lexer",
  "adamantium-linker",
  "adamantium-packages",
  "adamantium-project",
@@ -60,6 +61,7 @@ name = "adamantium-diagnostics"
 version = "0.1.0"
 dependencies = [
  "adamantium-ast",
+ "unicode-width",
 ]
 
 [[package]]

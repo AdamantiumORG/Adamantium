@@ -1,0 +1,12 @@
+error[E111]: expected `;` after variable declaration
+  --> $DIR/code/main.ad:3:16
+   |
+  3 |     var _a = 10
+   |                ^
+   = help: add a semicolon [MachineApplicable]
+   |
+   -     var _a = 10
+   +     var _a = 10;
+   = context: syntax analysis
+
+error: aborting due to 1 previous error

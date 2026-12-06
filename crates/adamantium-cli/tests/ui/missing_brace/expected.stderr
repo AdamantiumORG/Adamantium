@@ -1,0 +1,11 @@
+error[E110]: unclosed delimiter '{'
+  --> $DIR/code/main.ad:1:12
+   |
+  1 | fun main() {
+   |            ^
+   = help: add a closing `}` [MaybeIncorrect]
+   |
+   + }
+   = context: syntax analysis
+
+error: aborting due to 1 previous error

@@ -1,0 +1,12 @@
+error[E111]: expected `;` after variable declaration
+  --> $DIR/code/main.ad:2:30
+   |
+  2 | fun main() { var _value = (1) } //~ ERROR expected `;` after variable declaration
+   |                              ^
+   = help: add a semicolon [MachineApplicable]
+   |
+   - fun main() { var _value = (1) } //~ ERROR expected `;` after variable declaration
+   + fun main() { var _value = (1); } //~ ERROR expected `;` after variable declaration
+   = context: syntax analysis
+
+error: aborting due to 1 previous error

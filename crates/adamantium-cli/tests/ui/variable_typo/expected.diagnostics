@@ -1,0 +1,3 @@
+Error E201 50..57 cannot find value `usernme` in this scope
+  MaybeIncorrect: a variable with a similar name exists: `username`
+    50..57 => "username"

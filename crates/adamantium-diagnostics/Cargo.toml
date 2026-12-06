@@ -6,3 +6,4 @@ license-file = "../../LICENSE.md"
 
 [dependencies]
 adamantium-ast = { path = "../adamantium-ast" }
+unicode-width = "0.2.2"

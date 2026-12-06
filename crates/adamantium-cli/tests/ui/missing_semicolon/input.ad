@@ -1,0 +1,5 @@
+//@ run-fix
+fun main() {
+    var _a = 10
+//~^ ERROR expected `;` after variable declaration
+}

@@ -1,0 +1,3 @@
+Error E201 41..46 cannot find value `sourc` in this scope
+  MaybeIncorrect: a variable with a similar name exists: `source`
+    41..46 => "source"

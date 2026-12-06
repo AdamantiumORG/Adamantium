@@ -1,11 +1,19 @@
 use super::{diagnostics::Position, tokens::Token};
 
 pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
-    let mut chars = source.chars().peekable();
+    let mut chars = SourceCursor {
+        chars: source.chars().peekable(),
+        offset: 0,
+    };
     let (mut line, mut column) = (1, 1);
     let mut tokens = Vec::new();
     while let Some(c) = chars.next() {
-        let position = Position { line, column };
+        let mut position = Position {
+            span: adamantium_ir::Span::empty_at((chars.offset - c.len_utf8()) as u32),
+            module: 0,
+            line,
+            column,
+        };
         column += 1;
         if c == '\n' {
             line += 1;
@@ -119,8 +127,51 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
         } else {
             return Err(position.error(format!("unexpected character {c:?}")));
         };
+        position.span.end = chars.offset as u32;
         tokens.push((token, position));
     }
-    tokens.push((Token::End, Position { line, column }));
+    tokens.push((
+        Token::End,
+        Position {
+            span: adamantium_ir::Span::empty_at(source.len() as u32),
+            module: 0,
+            line,
+            column,
+        },
+    ));
     Ok(tokens)
+}
+
+#[derive(Clone)]
+struct SourceCursor<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    offset: usize,
+}
+
+impl SourceCursor<'_> {
+    fn peek(&mut self) -> Option<&char> {
+        self.chars.peek()
+    }
+}
+
+impl Iterator for SourceCursor<'_> {
+    type Item = char;
+    fn next(&mut self) -> Option<char> {
+        let character = self.chars.next()?;
+        self.offset += character.len_utf8();
+        Some(character)
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    #[test]
+    fn original_byte_spans_survive_unicode_tabs_and_escapes() {
+        let source = "\tvar value = \"界\\n\";";
+        let tokens = super::lex(source).unwrap();
+        let span = tokens[3].1.span;
+        assert_eq!(&source[span.start as usize..span.end as usize], "\"界\\n\"");
+        assert_eq!(tokens[0].1.span.start, 1);
+        assert_eq!(tokens.last().unwrap().1.span.start as usize, source.len());
+    }
 }

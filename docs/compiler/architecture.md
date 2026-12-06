@@ -117,3 +117,6 @@ Recommended extraction order:
 
 Architecture metrics and conservative generated predicate extraction are described
 in [Architecture analysis](architecture-analysis.md).
+
+The [diagnostic architecture and UI testing guide](diagnostics.md) describes
+source spans, structured edits, rendering, applicability and snapshot testing.

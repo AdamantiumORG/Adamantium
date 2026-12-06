@@ -1,0 +1,3 @@
+Error E111 47..47 expected `;` after statement
+  MachineApplicable: add a semicolon
+    47..47 => ";"

@@ -1,0 +1,3 @@
+Error E111 41..41 expected `;` after variable declaration
+  MachineApplicable: add a semicolon
+    41..41 => ";"

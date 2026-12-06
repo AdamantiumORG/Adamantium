@@ -1,0 +1,3 @@
+Warning W004 90..99 'disconect' is deprecated; use 'disconnect' instead
+  MachineApplicable: use the supported spelling `disconnect`
+    90..99 => "disconnect"

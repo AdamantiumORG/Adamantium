@@ -1,0 +1,3 @@
+Error E113 17..18 expected a variable name before `=`
+  HasPlaceholders: give the variable a name
+    17..17 => "name "

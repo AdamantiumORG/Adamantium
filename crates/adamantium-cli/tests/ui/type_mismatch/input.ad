@@ -1,0 +1,1 @@
+fun main() { var x = "hello"; x = 14; }

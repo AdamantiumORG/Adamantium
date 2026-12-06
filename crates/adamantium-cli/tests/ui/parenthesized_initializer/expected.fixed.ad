@@ -1,0 +1,2 @@
+//@ run-fix
+fun main() { var _value = (1); } //~ ERROR expected `;` after variable declaration

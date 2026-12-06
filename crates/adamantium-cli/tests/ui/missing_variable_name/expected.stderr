@@ -1,0 +1,13 @@
+error[E113]: expected a variable name before `=`
+  --> $DIR/code/main.ad:1:18
+   |
+  1 | fun main() { var = 10; } //~ ERROR expected a variable name before `=`
+   |                  ^
+   = help: replace the placeholder with a meaningful variable name
+   = help: give the variable a name [HasPlaceholders]
+   |
+   - fun main() { var = 10; } //~ ERROR expected a variable name before `=`
+   + fun main() { var name = 10; } //~ ERROR expected a variable name before `=`
+   = context: syntax analysis
+
+error: aborting due to 1 previous error

@@ -52,6 +52,7 @@ pub fn parse_recovering(source: &str, tokens: &[Token]) -> ParseOutput {
                 .get(cursor + 1)
                 .map_or_else(|| SourceFile::new(source).end_span(), |token| token.span);
             errors.push(ParseError {
+                repair: None,
                 message: format!(
                     "expected expression after '{}'",
                     operator_name(&tokens[cursor].kind)
@@ -64,11 +65,57 @@ pub fn parse_recovering(source: &str, tokens: &[Token]) -> ParseOutput {
         }
     }
     recover_delimiters(tokens, &mut errors);
+    recover_variable_terminators(source, tokens, &mut errors);
     errors.sort_by_key(|error| (error.span.start, error.span.end));
     errors.dedup_by(|right, left| right.span == left.span);
     ParseOutput {
         file: parse(source, tokens),
         errors,
+    }
+}
+
+/// Checks only expressions understood by the Pratt parser. Unsupported mature
+/// language constructs are left to the production parser, avoiding speculative errors.
+fn recover_variable_terminators(source: &str, tokens: &[Token], errors: &mut Vec<ParseError>) {
+    use adamantium_lexer::Keyword;
+    let source_file = SourceFile::new(source);
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind != TokenKind::Keyword(Keyword::Variable) {
+            continue;
+        }
+        if tokens
+            .get(index + 1)
+            .is_none_or(|t| t.kind != TokenKind::Identifier)
+            || tokens
+                .get(index + 2)
+                .is_none_or(|t| t.kind != TokenKind::Equals)
+        {
+            continue;
+        }
+        let mut parser = Parser {
+            source: &source_file,
+            tokens: TokenStream::new(
+                tokens[index + 3..]
+                    .iter()
+                    .filter(|t| !matches!(t.kind, TokenKind::LineComment | TokenKind::BlockComment))
+                    .cloned(),
+            ),
+        };
+        let Ok(_) = parser.expression(0) else {
+            continue;
+        };
+        if parser.tokens.peek().is_some_and(|t| {
+            matches!(
+                t.kind,
+                TokenKind::RightBrace | TokenKind::Eof | TokenKind::Keyword(Keyword::Variable)
+            )
+        }) {
+            errors.push(ParseError {
+                message: "expected `;` after variable declaration".into(),
+                span: Span::empty_at(parser.tokens.last_span.unwrap().end),
+                repair: Some(Repair::MissingSemicolon),
+            });
+        }
     }
 }
 
@@ -90,6 +137,7 @@ fn recover_delimiters(tokens: &[Token], errors: &mut Vec<ParseError>) {
                     stack.pop();
                 } else {
                     errors.push(ParseError {
+                        repair: Some(Repair::UnexpectedDelimiter),
                         message: format!(
                             "unexpected closing delimiter '{}'",
                             token_text(&token.kind)
@@ -102,6 +150,11 @@ fn recover_delimiters(tokens: &[Token], errors: &mut Vec<ParseError>) {
         }
     }
     errors.extend(stack.into_iter().map(|(kind, span)| ParseError {
+        repair: Some(Repair::UnclosedDelimiter(match kind {
+            TokenKind::LeftParen => ")",
+            TokenKind::LeftBrace => "}",
+            _ => "]",
+        })),
         message: format!("unclosed delimiter '{}'", token_text(&kind)),
         span,
     }));
@@ -187,7 +240,15 @@ fn operator_name(kind: &TokenKind) -> &'static str {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Repair {
+    MissingSemicolon,
+    UnexpectedDelimiter,
+    UnclosedDelimiter(&'static str),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseError {
+    pub repair: Option<Repair>,
     pub message: String,
     pub span: Span,
 }
@@ -200,8 +261,9 @@ pub fn parse_expression_tokens(
     source: &str,
     tokens: impl IntoIterator<Item = Token>,
 ) -> Result<Expression, ParseError> {
+    let source_file = SourceFile::new(source);
     let mut parser = Parser {
-        source: SourceFile::new(source),
+        source: &source_file,
         tokens: TokenStream::new(tokens.into_iter()),
     };
     let expression = parser.expression(0)?;
@@ -220,6 +282,7 @@ where
 {
     input: I,
     lookahead: std::collections::VecDeque<Token>,
+    last_span: Option<Span>,
 }
 
 impl<I> TokenStream<I>
@@ -230,6 +293,7 @@ where
         Self {
             input: tokens,
             lookahead: std::collections::VecDeque::new(),
+            last_span: None,
         }
     }
     pub fn peek(&mut self) -> Option<&Token> {
@@ -244,7 +308,11 @@ where
     }
 
     pub fn advance(&mut self) -> Option<Token> {
-        self.lookahead.pop_front().or_else(|| self.input.next())
+        let token = self.lookahead.pop_front().or_else(|| self.input.next());
+        if let Some(token) = &token {
+            self.last_span = Some(token.span);
+        }
+        token
     }
 
     pub fn take(&mut self, expected: &TokenKind) -> Option<Token> {
@@ -264,6 +332,7 @@ where
             Ok(token)
         } else {
             Err(ParseError {
+                repair: None,
                 message: message.into(),
                 span: self.peek().map_or_else(Span::default, |token| token.span),
             })
@@ -275,7 +344,7 @@ struct Parser<'src, I>
 where
     I: Iterator<Item = Token>,
 {
-    source: SourceFile<'src>,
+    source: &'src SourceFile<'src>,
     tokens: TokenStream<I>,
 }
 
@@ -325,6 +394,7 @@ where
         let unary_operator = prefix_parselet(self.tokens.peek().map(|token| &token.kind));
         if let Some(unary_operator) = unary_operator {
             let operator = self.tokens.advance().ok_or_else(|| ParseError {
+                repair: None,
                 message: "expected prefix operator".into(),
                 span: self.source.end_span(),
             })?;
@@ -417,6 +487,7 @@ where
 
     fn primary(&mut self) -> Result<Expression, ParseError> {
         let token = self.tokens.advance().ok_or_else(|| ParseError {
+            repair: None,
             message: "expected expression".into(),
             span: self.source.end_span(),
         })?;
@@ -436,6 +507,7 @@ where
                 Ok(expression)
             }
             _ => Err(ParseError {
+                repair: None,
                 message: "expected identifier, number or parenthesized expression".into(),
                 span: token.span,
             }),
@@ -444,6 +516,7 @@ where
 
     fn error(&mut self, message: impl Into<String>) -> ParseError {
         ParseError {
+            repair: None,
             message: message.into(),
             span: self
                 .tokens

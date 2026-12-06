@@ -1,0 +1,4 @@
+fun main() {
+var first = ; //~ ERROR expected expression after '='
+var second = ; //~ ERROR expected expression after '='
+}

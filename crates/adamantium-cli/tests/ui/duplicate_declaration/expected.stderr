@@ -1,0 +1,12 @@
+error[E202]: variable 'x' is already declared in this scope
+  --> $DIR/code/main.ad:1:25
+   |
+  1 | fun main() { var x = 1; var x = 2; }
+   |                         ^^^
+  --> $DIR/code/main.ad:1:14
+   |
+  1 | fun main() { var x = 1; var x = 2; }
+   |              --- first declared here
+   = context: name and access resolution
+
+error: aborting due to 1 previous error

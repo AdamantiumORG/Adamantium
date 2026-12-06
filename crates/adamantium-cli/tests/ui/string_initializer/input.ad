@@ -1,0 +1,2 @@
+//@ run-fix
+fun main() { var _username = "adam" } //~ ERROR expected `;` after statement

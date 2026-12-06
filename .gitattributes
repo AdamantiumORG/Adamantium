@@ -1,2 +1,5 @@
 # Bash scripts must run with Unix line endings on every checkout.
 *.sh text eol=lf
+
+# UI source byte offsets and snapshots are platform-independent.
+crates/adamantium-cli/tests/ui/** text eol=lf

@@ -1,0 +1,9 @@
+Error E110 11..12 unclosed delimiter '{'
+  MaybeIncorrect: add a closing `}`
+    38..38 => "}"
+Error E110 29..30 unclosed delimiter '['
+  MaybeIncorrect: add a closing `]`
+    38..38 => "]"
+Error E110 36..37 unexpected closing delimiter '}'
+  MaybeIncorrect: remove the unexpected closing delimiter
+    36..37 => ""

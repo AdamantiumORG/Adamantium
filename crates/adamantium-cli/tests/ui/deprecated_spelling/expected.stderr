@@ -1,0 +1,10 @@
+warning[W004]: 'disconect' is deprecated; use 'disconnect' instead
+  --> $DIR/code/main.ad:3:64
+   |
+  3 | fun main() { var source=1; var alias=source.as_variable; alias.disconect; print.newline(alias); } //~ WARNING 'disconect' is deprecated; use 'disconnect' instead
+   |                                                                ^^^^^^^^^
+   = help: use the supported spelling `disconnect` [MachineApplicable]
+   |
+   - fun main() { var source=1; var alias=source.as_variable; alias.disconect; print.newline(alias); } //~ WARNING 'disconect' is deprecated; use 'disconnect' instead
+   + fun main() { var source=1; var alias=source.as_variable; alias.disconnect; print.newline(alias); } //~ WARNING 'disconect' is deprecated; use 'disconnect' instead
+   = context: semantic analysis

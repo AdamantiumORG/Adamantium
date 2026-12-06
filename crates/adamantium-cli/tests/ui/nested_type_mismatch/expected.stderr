@@ -1,0 +1,9 @@
+error[E300]: cannot assign or convert string to i32
+  --> $DIR/code/main.ad:1:51
+   |
+  1 | fun main() { var x = 1; if true { var _y = 0; x = "no"; } }
+   |                                                   ^^^^ expected `i32`, found `string`
+   = help: use a compatible value or an explicit supported `.as(Type)` conversion
+   = context: type checking
+
+error: aborting due to 1 previous error

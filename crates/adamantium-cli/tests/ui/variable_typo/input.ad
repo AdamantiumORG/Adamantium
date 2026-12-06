@@ -1,0 +1,2 @@
+fun main() { var username = "adam"; print.newline(usernme); } //~ ERROR cannot find value `usernme` in this scope
+//~^ SUGGESTION a variable with a similar name exists: `username`

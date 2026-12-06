@@ -1,0 +1,3 @@
+//@ run-fix
+fun main() { var _value = 1; } //~ ERROR unexpected semicolon
+//~^ SUGGESTION remove the extra semicolon

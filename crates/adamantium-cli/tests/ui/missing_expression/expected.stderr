@@ -1,0 +1,15 @@
+error[E110]: expected expression after '='
+  --> $DIR/code/main.ad:2:13
+   |
+  2 | var first = ; //~ ERROR expected expression after '='
+   |             ^
+   = context: syntax analysis
+
+error[E110]: expected expression after '='
+  --> $DIR/code/main.ad:3:14
+   |
+  3 | var second = ; //~ ERROR expected expression after '='
+   |              ^
+   = context: syntax analysis
+
+error: aborting due to 2 previous errors

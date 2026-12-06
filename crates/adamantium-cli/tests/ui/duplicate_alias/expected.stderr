@@ -1,0 +1,12 @@
+error[E202]: variable 'alias' is already declared in this scope
+  --> $DIR/code/main.ad:1:62
+   |
+  1 | fun main() { var source = 1; var alias = source.as_variable; var alias = 2; }
+   |                                                              ^^^
+  --> $DIR/code/main.ad:1:30
+   |
+  1 | fun main() { var source = 1; var alias = source.as_variable; var alias = 2; }
+   |                              --- first declared here
+   = context: name and access resolution
+
+error: aborting due to 1 previous error

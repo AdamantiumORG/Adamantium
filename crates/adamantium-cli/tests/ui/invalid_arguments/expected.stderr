@@ -1,0 +1,8 @@
+error[E000]: function 'f' expects 1 arguments, found 0
+  --> $DIR/code/main.ad:1:14
+   |
+  1 | fun main() { f(); } fun f(x:int) r:None {}
+   |              ^
+   = context: compiler operation
+
+error: aborting due to 1 previous error

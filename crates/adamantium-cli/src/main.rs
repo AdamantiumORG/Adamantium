@@ -31,6 +31,7 @@ use std::{
 #[derive(Clone, Copy, Debug, Default)]
 struct GlobalOptions {
     no_color: bool,
+    force_color: bool,
     quiet: bool,
     verbose: bool,
 }
@@ -45,6 +46,9 @@ fn main() -> ExitCode {
             return ExitCode::from(64);
         }
     };
+    diagnostics::set_color(
+        !options.no_color && (options.force_color || std::io::stderr().is_terminal()),
+    );
     let panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cli(arguments)));
@@ -54,10 +58,14 @@ fn main() -> ExitCode {
     }) {
         Ok(code) => code,
         Err(error) => {
-            let rendered = diagnostics::render_errors(&error);
+            let mut rendered = diagnostics::render_errors(&error);
+            let count = rendered.lines().filter(|line| line.starts_with("error[")).count();
+            if count > 0 {
+                rendered.push_str(&format!("\n\nerror: aborting due to {count} previous error{}", if count == 1 { "" } else { "s" }));
+            }
             if !options.quiet {
-                if !options.no_color && std::io::stderr().is_terminal() {
-                    eprintln!("\x1b[31m{rendered}\x1b[0m");
+                if !options.no_color && (options.force_color || std::io::stderr().is_terminal()) {
+                    eprintln!("{}", diagnostics::colorize(&rendered));
                 } else {
                     eprintln!("{rendered}");
                 }
@@ -71,17 +79,68 @@ fn global_options(arguments: &mut Vec<OsString>) -> Result<GlobalOptions, String
     let enabled = |name: &str| env::var_os(name).is_some_and(|value| value != "0");
     let mut options = GlobalOptions {
         no_color: env::var_os("NO_COLOR").is_some() || enabled("ADAMANTIUM_NO_COLOR"),
+        force_color: false,
         quiet: enabled("ADAMANTIUM_QUIET"),
         verbose: enabled("ADAMANTIUM_VERBOSE"),
     };
-    while let Some(argument) = arguments.first().and_then(|value| value.to_str()) {
+    let mut index = 0;
+    while index < arguments.len() {
+        let Some(argument) = arguments[index].to_str() else {
+            index += 1;
+            continue;
+        };
+        // Everything after `run` may be a program argument, including --color.
+        if argument == "run" {
+            break;
+        }
+        let color = argument.strip_prefix("--color=").map(str::to_owned);
+        if argument == "--color" || color.is_some() {
+            let value = if let Some(value) = color {
+                value
+            } else {
+                if index + 1 >= arguments.len() {
+                    return Err("--color requires auto, always or never".into());
+                }
+                arguments.remove(index + 1).to_string_lossy().into_owned()
+            };
+            match value.as_str() {
+                "never" => {
+                    options.no_color = true;
+                    options.force_color = false;
+                }
+                "always" => {
+                    options.no_color = false;
+                    options.force_color = true;
+                }
+                "auto" => {
+                    options.force_color = false;
+                    options.no_color =
+                        env::var_os("NO_COLOR").is_some() || enabled("ADAMANTIUM_NO_COLOR");
+                }
+                _ => {
+                    return Err(format!(
+                        "invalid --color value '{value}'; expected auto, always or never"
+                    ));
+                }
+            }
+            arguments.remove(index);
+            continue;
+        }
+        // Preserve the established prefix-only handling of the other global flags.
+        if index != 0 {
+            index += 1;
+            continue;
+        }
         match argument {
             "--no-color" => options.no_color = true,
             "--quiet" | "-q" => options.quiet = true,
             "--verbose" | "-v" => options.verbose = true,
-            _ => break,
+            _ => {
+                index += 1;
+                continue;
+            }
         }
-        arguments.remove(0);
+        arguments.remove(index);
     }
     if options.quiet && options.verbose {
         return Err("--quiet and --verbose cannot be used together".into());
@@ -167,6 +226,7 @@ Options:\n\
   --timings         Report build time and object cache hits\n\
   --verbose         Show detailed test output\n\
   --quiet, -q       Suppress compiler error output\n\
+  --color auto|always|never  Control diagnostic colors\n\
   --no-color        Disable terminal colors\n\
   --help, -h        Show this help\n\
   --version, -V     Show the compiler version\n\n\
@@ -1934,30 +1994,84 @@ fn analyze_sources(
         } else {
             root.join("code").join(module).with_extension("ad")
         };
-        frontend_errors.extend(
-            adamantium_compiler::frontend_diagnostics(source)
-                .iter()
-                .map(|diagnostic| diagnostics::render_diagnostic(diagnostic, &path, source)),
-        );
+        frontend_errors.extend(diagnostics::render_diagnostics(
+            &adamantium_compiler::frontend_diagnostics(source),
+            &path,
+            source,
+        ));
     }
     if !frontend_errors.is_empty() {
         return Err(diagnostics::multiple_errors(frontend_errors));
     }
-    let parsed = syntax::parse_modules_with_mode(sources, professional)
-        .map_err(|e| format!("{}:{e}", source_path.display()))?;
-    let main_source = sources
-        .iter()
-        .find(|(name, _)| name.is_empty())
-        .map_or("", |(_, source)| source.as_str());
-    let mut statements = typed::check_diagnostic(&parsed, main_source).map_err(|diagnostic| {
-        diagnostics::render_diagnostic(&diagnostic, &source_path, main_source)
+    let report = syntax::DiagnosticReport::default();
+    let parsed =
+        syntax::parse_modules_with_report(sources, professional, &report).map_err(|error| {
+            if let Some(located) = report.into_inner() {
+                let path = if located.module.is_empty() {
+                    source_path.clone()
+                } else {
+                    root.join("code").join(&located.module).with_extension("ad")
+                };
+                let source = sources
+                    .iter()
+                    .find(|(module, _)| *module == located.module)
+                    .map_or("", |(_, source)| source.as_str());
+                diagnostics::render_diagnostic(&located.diagnostic, &path, source)
+            } else {
+                format!("{}:{error}", source_path.display())
+            }
+        })?;
+    let mut statements = typed::check_module_diagnostic(&parsed, sources).map_err(|located| {
+        let path = if located.module.is_empty() {
+            source_path.clone()
+        } else {
+            root.join("code").join(&located.module).with_extension("ad")
+        };
+        let source = sources
+            .iter()
+            .find(|(module, _)| *module == located.module)
+            .map_or("", |(_, source)| source.as_str());
+        diagnostics::render_diagnostic(&located.diagnostic, &path, source)
     })?;
     statements.package_functions = bindings
         .into_iter()
         .map(|binding| (binding.canonical, binding.function))
         .collect();
-    for warning in diagnostics::warnings(&parsed) {
-        eprintln!("{}:{warning}", source_path.display());
+    let warning_paths = sources
+        .iter()
+        .map(|(module, _)| {
+            if module.is_empty() {
+                source_path.clone()
+            } else {
+                root.join("code").join(module).with_extension("ad")
+            }
+            .display()
+            .to_string()
+        })
+        .collect::<Vec<_>>();
+    let mut warning_renderers = std::collections::HashMap::new();
+    for warning in diagnostics::warning_reports(&parsed) {
+        let module = warning.position.module();
+        if let Some((_, source)) = sources.get(module) {
+            let renderer = warning_renderers.entry(module).or_insert_with(|| {
+                adamantium_diagnostics::Renderer::new(&warning_paths[module], source, false)
+            });
+            eprintln!(
+                "{}",
+                diagnostics::warning_text(&diagnostics::render_indexed(
+                    &warning.diagnostic,
+                    renderer
+                ))
+            );
+        } else {
+            eprintln!(
+                "{}",
+                diagnostics::warning_text(&warning.position.error(format!(
+                    "warning[{}]: {}",
+                    warning.diagnostic.code, warning.diagnostic.message
+                )))
+            );
+        }
     }
     Ok(statements)
 }
@@ -1966,7 +2080,13 @@ fn load_modules(
     code: &Path,
     local_packages: &std::collections::HashSet<&str>,
 ) -> Result<Vec<(String, String)>, String> {
-    adamantium_project::load_modules(code, |source| {
+    adamantium_project::load_modules_with_paths(code, |path, source| {
+        let diagnostics = adamantium_compiler::frontend_diagnostics(source);
+        if !diagnostics.is_empty() {
+            return Err(diagnostics::multiple_errors(
+                diagnostics::render_diagnostics(&diagnostics, path, source),
+            ));
+        }
         syntax::module_dependencies(source)
             .map(|modules| {
                 modules
@@ -1979,7 +2099,7 @@ fn load_modules(
                     })
                     .collect()
             })
-            .map_err(|error| error.to_string())
+            .map_err(|error| format!("{}:{error}", path.display()))
     })
 }
 
@@ -2303,5 +2423,20 @@ mod package_tests {
     fn selects_the_nightly_release_tag() {
         assert_eq!(package_release_tag("nightly"), "adamantium_packet_nightly");
         assert_eq!(package_release_tag("1.2.3"), "adamantium_packet_1_2_3");
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_option_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_color_arguments_forwarded_to_run_programs() {
+        let mut arguments = ["run", "/project", "--color", "blue"]
+            .map(OsString::from)
+            .to_vec();
+        let original = arguments.clone();
+        global_options(&mut arguments).unwrap();
+        assert_eq!(arguments, original);
     }
 }

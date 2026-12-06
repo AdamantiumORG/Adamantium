@@ -1,9 +1,16 @@
+mod render;
+pub use render::Renderer;
+mod suggestions;
+pub use suggestions::{Applicability, Edit, Suggestion, apply_machine_applicable};
+
 use adamantium_ast::Span;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Severity {
     Error,
     Warning,
+    Note,
+    Help,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +45,7 @@ pub struct DiagnosticDetails {
     pub secondary: Vec<Label>,
     pub notes: Vec<String>,
     pub help: Option<String>,
+    pub suggestions: Vec<Suggestion>,
 }
 
 impl std::ops::Deref for Diagnostic {
@@ -85,6 +93,7 @@ impl Diagnostic {
                 secondary: Vec::new(),
                 notes: Vec::new(),
                 help: None,
+                suggestions: Vec::new(),
             }),
         }
     }
@@ -109,6 +118,11 @@ impl Diagnostic {
 
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help = Some(help.into());
+        self
+    }
+
+    pub fn with_suggestion(mut self, suggestion: Suggestion) -> Self {
+        self.suggestions.push(suggestion);
         self
     }
 

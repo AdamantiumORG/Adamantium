@@ -81,17 +81,78 @@ fn frontend_diagnostics_from_lexed(
             })
             .collect();
     }
-    adamantium_parser::parse_recovering(source, &lexed.tokens)
-        .errors
+    let errors = adamantium_parser::parse_recovering(source, &lexed.tokens).errors;
+    let ends_in_comment = errors.iter().any(|error| {
+        matches!(
+            error.repair,
+            Some(adamantium_parser::Repair::UnclosedDelimiter(_))
+        )
+    }) && adamantium_lexer::Lexer::with_comments(source)
+        .filter_map(Result::ok)
+        .filter(|token| token.kind != adamantium_lexer::TokenKind::Eof)
+        .last()
+        .is_some_and(|token| {
+            token.kind == adamantium_lexer::TokenKind::LineComment
+                && token.span.end as usize == source.len()
+        });
+    errors
         .into_iter()
-        .map(|error| {
-            adamantium_diagnostics::Diagnostic::at_stage(
-                adamantium_diagnostics::Stage::Parsing,
-                adamantium_diagnostics::Severity::Error,
-                "E110",
-                error.message,
-                error.span,
-            )
-        })
+        .map(|error| parser_diagnostic(source, error, ends_in_comment))
         .collect()
+}
+
+fn parser_diagnostic(
+    source: &str,
+    error: adamantium_parser::ParseError,
+    ends_in_comment: bool,
+) -> adamantium_diagnostics::Diagnostic {
+    use adamantium_diagnostics::{Applicability, Diagnostic, Edit, Severity, Stage, Suggestion};
+    use adamantium_parser::Repair;
+    let code = if error.repair == Some(Repair::MissingSemicolon) {
+        "E111"
+    } else {
+        "E110"
+    };
+    let mut diagnostic = Diagnostic::at_stage(
+        Stage::Parsing,
+        Severity::Error,
+        code,
+        error.message,
+        error.span,
+    );
+    if let Some(repair) = error.repair {
+        let (message, replacement, span, applicability) = match repair {
+            Repair::UnexpectedDelimiter => (
+                "remove the unexpected closing delimiter".to_owned(),
+                "",
+                error.span,
+                Applicability::MaybeIncorrect,
+            ),
+            Repair::MissingSemicolon => (
+                "add a semicolon".to_owned(),
+                ";",
+                error.span,
+                Applicability::MachineApplicable,
+            ),
+            Repair::UnclosedDelimiter(closing) => (
+                format!("add a closing `{closing}`"),
+                closing,
+                adamantium_lexer::SourceFile::new(source).end_span(),
+                Applicability::MaybeIncorrect,
+            ),
+        };
+        diagnostic = diagnostic.with_suggestion(Suggestion {
+            message,
+            applicability,
+            edits: vec![Edit {
+                span,
+                replacement: if ends_in_comment && matches!(repair, Repair::UnclosedDelimiter(_)) {
+                    format!("\n{replacement}")
+                } else {
+                    replacement.into()
+                },
+            }],
+        });
+    }
+    diagnostic
 }

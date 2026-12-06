@@ -1,0 +1,3 @@
+//@ check-pass
+//@ run-fix
+fun main() { var source=1; var alias=source.as_variable; alias.disconnect; print.newline(alias); } //~ WARNING 'disconect' is deprecated; use 'disconnect' instead

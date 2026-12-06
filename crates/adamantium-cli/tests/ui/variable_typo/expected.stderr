@@ -1,0 +1,12 @@
+error[E201]: cannot find value `usernme` in this scope
+  --> $DIR/code/main.ad:1:51
+   |
+  1 | fun main() { var username = "adam"; print.newline(usernme); } //~ ERROR cannot find value `usernme` in this scope
+   |                                                   ^^^^^^^
+   = help: a variable with a similar name exists: `username` [MaybeIncorrect]
+   |
+   - fun main() { var username = "adam"; print.newline(usernme); } //~ ERROR cannot find value `usernme` in this scope
+   + fun main() { var username = "adam"; print.newline(username); } //~ ERROR cannot find value `usernme` in this scope
+   = context: name and access resolution
+
+error: aborting due to 1 previous error

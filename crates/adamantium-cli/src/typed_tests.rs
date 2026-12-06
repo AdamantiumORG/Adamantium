@@ -775,3 +775,56 @@ fn bundled_algorithms_load_dependencies_and_check_argument_types() {
         assert!(check(&parsed).is_err(), "accepted {source}");
     }
 }
+
+#[test]
+fn assignment_type_mismatch_labels_the_complete_rhs() {
+    let source = "fun main() { var value = 1; value = \"text\"; }";
+    let program = syntax::parse(source).unwrap();
+    let diagnostic = super::check_diagnostic(&program, source).err().unwrap();
+    assert_eq!(
+        &source[diagnostic.span().start as usize..diagnostic.span().end as usize],
+        "\"text\""
+    );
+    assert_eq!(
+        diagnostic.primary.message.as_deref(),
+        Some("expected `i32`, found `string`")
+    );
+}
+
+#[test]
+fn nested_assignment_mismatch_points_to_the_failing_expression() {
+    let source = "fun main() { var x = 1; if true { var _y = 0; x = \"no\"; } }";
+    let program = syntax::parse(source).unwrap();
+    let diagnostic = super::check_diagnostic(&program, source).err().unwrap();
+    assert_eq!(
+        &source[diagnostic.span().start as usize..diagnostic.span().end as usize],
+        "\"no\""
+    );
+}
+
+#[test]
+fn negative_decimal_mismatch_retains_expression_location() {
+    let source = "fun main() { var x = 1; x = -1.5; }";
+    let program = syntax::parse(source).unwrap();
+    let diagnostic = super::check_diagnostic(&program, source).err().unwrap();
+    assert_eq!(
+        &source[diagnostic.span().start as usize..diagnostic.span().end as usize],
+        "-1.5"
+    );
+}
+
+#[test]
+fn statement_type_errors_preserve_module_when_expressions_succeed() {
+    let sources = vec![
+        ("lib".into(), "pub fun value() r:int { r=1; }".into()),
+        (
+            String::new(),
+            "pack lib;\nfun main() { exit(code=\"s\"); }".into(),
+        ),
+    ];
+    let program = syntax::parse_modules(&sources).unwrap();
+    let located = super::check_module_diagnostic(&program, &sources)
+        .err()
+        .unwrap();
+    assert_eq!(located.module, "");
+}

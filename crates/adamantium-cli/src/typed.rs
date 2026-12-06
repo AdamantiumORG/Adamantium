@@ -19,16 +19,74 @@ pub type PackageFunction = adamantium_ir::typed::PackageFunction<Type>;
 pub type ClassInfo = adamantium_ir::typed::Class<Type>;
 pub type ClassFieldInfo = adamantium_ir::typed::ClassField<Type>;
 
+#[cfg(test)]
 pub fn check_diagnostic(
     program: &syntax::Program,
     source: &str,
 ) -> Result<Program, adamantium_diagnostics::Diagnostic> {
-    check(program).map_err(|error| type_diagnostic(source, &error))
+    check_located(program, |_| ("", source)).map_err(|located| located.diagnostic)
+}
+
+pub fn check_module_diagnostic(
+    program: &syntax::Program,
+    sources: &[(String, String)],
+) -> Result<Program, syntax::LocatedDiagnostic> {
+    check_located(program, |module| {
+        sources
+            .get(module)
+            .map_or(("<generated>", ""), |(name, source)| {
+                (name.as_str(), source.as_str())
+            })
+    })
+}
+
+#[derive(Clone, Copy)]
+enum TypeErrorLocation {
+    Expression(syntax::Position),
+    Statement(syntax::Position),
+}
+
+impl TypeErrorLocation {
+    fn position(self) -> syntax::Position {
+        match self {
+            Self::Expression(position) | Self::Statement(position) => position,
+        }
+    }
+}
+
+fn check_located<'src>(
+    program: &syntax::Program,
+    source_for_module: impl Fn(usize) -> (&'src str, &'src str),
+) -> Result<Program, syntax::LocatedDiagnostic> {
+    let mismatch = std::cell::Cell::new(None);
+    let location = std::cell::Cell::new(None);
+    check_with_mismatch(program, &mismatch, &location).map_err(|error| {
+        let (module, source) = source_for_module(
+            location
+                .get()
+                .map_or(0, |location| location.position().module()),
+        );
+        let mut diagnostic = type_diagnostic(source, &error);
+        if let Some(TypeErrorLocation::Expression(position)) = location.get() {
+            diagnostic.primary.span = position.span;
+        }
+        if let Some((expected, found)) = mismatch.get() {
+            diagnostic.primary.message = Some(format!("expected `{expected}`, found `{found}`"));
+        }
+        syntax::LocatedDiagnostic {
+            module: module.to_owned(),
+            diagnostic,
+        }
+    })
 }
 
 fn type_diagnostic(source: &str, error: &str) -> adamantium_diagnostics::Diagnostic {
-    let (span, message) =
+    let (mut span, mut message) =
         type_error_location(source, error).unwrap_or((adamantium_ir::Span::empty_at(0), error));
+    while let Some((nested_span, nested)) = type_error_location(source, message) {
+        span = nested_span;
+        message = nested;
+    }
     let mut diagnostic = adamantium_diagnostics::Diagnostic::at_stage(
         adamantium_diagnostics::Stage::TypeChecking,
         adamantium_diagnostics::Severity::Error,
@@ -118,6 +176,8 @@ struct Signature {
     result: Type,
 }
 struct Checker<'a> {
+    mismatch: &'a std::cell::Cell<Option<(Type, Type)>>,
+    location: &'a std::cell::Cell<Option<TypeErrorLocation>>,
     types: Vec<Option<Type>>,
     signatures: &'a HashMap<String, Signature>,
     classes: &'a [ClassDefinition],
@@ -127,7 +187,20 @@ struct Checker<'a> {
     removed: HashSet<usize>,
 }
 
+#[cfg(test)]
 pub fn check(program: &syntax::Program) -> Result<Program, String> {
+    check_with_mismatch(
+        program,
+        &std::cell::Cell::new(None),
+        &std::cell::Cell::new(None),
+    )
+}
+
+fn check_with_mismatch(
+    program: &syntax::Program,
+    mismatch: &std::cell::Cell<Option<(Type, Type)>>,
+    location: &std::cell::Cell<Option<TypeErrorLocation>>,
+) -> Result<Program, String> {
     let signatures = program
         .functions
         .iter()
@@ -163,6 +236,8 @@ pub fn check(program: &syntax::Program) -> Result<Program, String> {
     let mut functions = Vec::new();
     for function in &program.functions {
         let mut checker = Checker {
+            mismatch,
+            location,
             types: function.types.clone(),
             signatures: &signatures,
             classes: &program.classes,
@@ -173,9 +248,12 @@ pub fn check(program: &syntax::Program) -> Result<Program, String> {
         };
         let mut instructions = Vec::new();
         for (statement, position) in function.statements.iter().zip(&function.positions) {
-            let instruction = checker
-                .statement(statement)
-                .map_err(|e| position.error(e))?;
+            let instruction = checker.statement(statement).map_err(|error| {
+                if location.get().is_none() {
+                    location.set(Some(TypeErrorLocation::Statement(*position)));
+                }
+                position.error(error)
+            })?;
             instructions.push(instruction);
         }
         functions.push(Function {
@@ -416,6 +494,7 @@ impl Checker<'_> {
     }
     fn hint(&self, expr: &Expr) -> Option<Type> {
         match expr {
+            Expr::Spanned(value, _) => self.hint(value),
             Expr::Variable(slot) => self.types[*slot],
             Expr::Annotated(_, ty) => Some(*ty),
             Expr::Cast(_, ty, _) => Some(*ty),
@@ -479,6 +558,7 @@ impl Checker<'_> {
             });
         }
         if !expr.ty.numeric() || !to.numeric() || (expr.ty.floating() && to.integer()) {
+            self.mismatch.set(Some((to, expr.ty)));
             return Err(format!("cannot assign or convert {} to {to}", expr.ty));
         }
         if let Kind::Constant(value) = expr.kind {
@@ -493,7 +573,16 @@ impl Checker<'_> {
         })
     }
     fn expression(&mut self, expr: &Expr, expected: Option<Type>) -> Result<Expression, String> {
+        if let Expr::Spanned(value, position) = expr {
+            return self.expression(value, expected).inspect_err(|_| {
+                if self.location.get().is_none() {
+                    self.location
+                        .set(Some(TypeErrorLocation::Expression(*position)));
+                }
+            });
+        }
         let result = match expr {
+            Expr::Spanned(_, _) => unreachable!("located expressions are checked above"),
             Expr::Present(value) => Expression {
                 ty: Type::Bool,
                 kind: Kind::Test(
