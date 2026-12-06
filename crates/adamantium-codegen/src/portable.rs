@@ -10,6 +10,27 @@ type Expression = typed::Expression<Type, Value>;
 type Kind = typed::ExpressionKind<Type, Value>;
 type Statement = typed::Statement<Type, Value>;
 
+// C's && guards every indirect optional payload read.
+fn value_test(test: typed::ValueTest, ty: Type, value: String) -> String {
+    match ty {
+        Type::None => "0".into(),
+        Type::Bool if test == typed::ValueTest::Truthy => format!("({value}.lo!=0)"),
+        Type::Optional(inner) => {
+            if test == typed::ValueTest::Present {
+                return format!("({value}.hi!=0)");
+            }
+            let inner = Type::from_id(inner).expect("checked optional type");
+            let payload = if inner.wide_optional_value() {
+                format!("(*fields({value}))")
+            } else {
+                value.clone()
+            };
+            format!("({value}.hi!=0 && {})", value_test(test, inner, payload))
+        }
+        _ => "1".into(),
+    }
+}
+
 // Clang/GCC target-defined types keep object emission independent of libc
 // headers and SDKs, including when compiling for a different OS or ABI.
 const HEADER: &str = r#"typedef __UINT64_TYPE__ uint64_t;
@@ -324,6 +345,11 @@ impl Generator<'_> {
                 self.save(v)
             }
             Kind::Variable(s) => self.save(format!("s[{s}]")),
+            Kind::Test(test, value) => {
+                let slot = self.expression(value)?;
+                let condition = value_test(*test, value.ty, format!("s[{slot}]"));
+                self.save(format!("(V){{{condition},0}}"))
+            }
             Kind::Address(s) => self.save(format!("(V){{(uint64_t)(uintptr_t)&s[{s}],0}}")),
             Kind::Dereference(v) => {
                 let s = self.expression(v)?;

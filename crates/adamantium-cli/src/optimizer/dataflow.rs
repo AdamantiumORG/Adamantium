@@ -1,43 +1,48 @@
 use super::*;
 use analysis::{Effects, visit_block};
 
+#[cfg(test)]
+mod tests;
+
 // Keys describe repeatable scalar computations. Heap reads, allocations, calls,
 // conversions and floating-point operations deliberately have no key.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Constant(Type, u64, u64),
-    Local(Type, usize),
+    Local(Type, usize, usize),
     Unary(Type, u32, Box<Key>),
     Binary(Type, u32, Box<Key>, Box<Key>),
 }
 impl Key {
-    fn of(e: &Expression) -> Option<Self> {
+    fn of(e: &Expression, writes: &HashMap<usize, usize>) -> Option<Self> {
         if !(e.ty.integer() || matches!(e.ty, Type::Bool | Type::Enum(_))) {
             return None;
         }
         Some(match &e.kind {
             Kind::Constant(v) => Self::Constant(e.ty, v.lo, v.hi),
-            Kind::Variable(slot) => Self::Local(e.ty, *slot),
-            Kind::Not(a) => Self::Unary(e.ty, 5, Box::new(Self::of(a)?)),
-            Kind::Negate(a) => Self::Unary(e.ty, 4, Box::new(Self::of(a)?)),
+            Kind::Variable(slot) => {
+                Self::Local(e.ty, *slot, writes.get(slot).copied().unwrap_or(0))
+            }
+            Kind::Not(a) => Self::Unary(e.ty, 5, Box::new(Self::of(a, writes)?)),
+            Kind::Negate(a) => Self::Unary(e.ty, 4, Box::new(Self::of(a, writes)?)),
             Kind::Binary(op, a, b) => Self::Binary(
                 e.ty,
                 arithmetic_code(*op),
-                Box::new(Self::of(a)?),
-                Box::new(Self::of(b)?),
+                Box::new(Self::of(a, writes)?),
+                Box::new(Self::of(b, writes)?),
             ),
             Kind::Compare(op, a, b) => Self::Binary(
                 e.ty,
                 comparison_code(*op),
-                Box::new(Self::of(a)?),
-                Box::new(Self::of(b)?),
+                Box::new(Self::of(a, writes)?),
+                Box::new(Self::of(b, writes)?),
             ),
             _ => return None,
         })
     }
     fn reads(&self, slot: usize) -> bool {
         match self {
-            Self::Local(_, source) => *source == slot,
+            Self::Local(_, source, _) => *source == slot,
             Self::Unary(_, _, a) => a.reads(slot),
             Self::Binary(_, _, a, b) => a.reads(slot) || b.reads(slot),
             Self::Constant(..) => false,
@@ -49,20 +54,31 @@ pub(super) fn value_numbering(function: &mut Function) {
     number_block(&mut function.instructions);
 }
 fn number_block(block: &mut [Instruction]) {
-    let mut values = HashMap::<Key, usize>::new();
-    for statement in block {
+    let mut values = HashMap::<Key, (usize, usize)>::new();
+    let mut writes = HashMap::<usize, usize>::new();
+    for (index, statement) in block.iter_mut().enumerate() {
         match statement {
             Instruction::Assign(slot, expression) => {
-                let Some(key) = Key::of(expression) else {
+                let Some(key) = Key::of(expression, &writes) else {
                     values.clear();
                     continue;
                 };
-                if let Some(source) = values.get(&key) {
-                    expression.kind = Kind::Variable(*source);
+                if let Some(&(source, version)) = values.get(&key)
+                    && writes.get(&source) == Some(&version)
+                {
+                    expression.kind = Kind::Variable(source);
                 }
-                values.retain(|key, source| *source != *slot && !key.reads(*slot));
+                // Zero denotes a slot's value on entry. Each write gets a
+                // unique version, including self-writes, after reading the RHS.
+                // Operand versions prevent stale keys matching; the result
+                // version prevents reuse of an overwritten cached result.
+                // This avoids scanning every cached expression on every write.
+                let version = index + 1;
+                writes.insert(*slot, version);
+                // A self-write immediately makes its own operand version
+                // unreachable. Do not retain a key that can never match again.
                 if !key.reads(*slot) {
-                    values.insert(key, *slot);
+                    values.insert(key, (*slot, version));
                 }
             }
             Instruction::If(_, yes, no) => {

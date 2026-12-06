@@ -7,10 +7,15 @@ cargo build --locked --release -p adamantium-cli
 python3 scripts/benchmark-native.py --iterations 7 --count 10000 --perf --output results.json
 ```
 
-The suite covers 12 workloads and six Adamantium levels. Available GCC and Clang
+The suite covers 14 workloads and six Adamantium levels. Available GCC and Clang
 are also measured at O2/O3. Each executable must match O0 output and exit status.
 Compilation, timed execution, peak RSS and optional hardware counters use separate
 measurements. Missing C compilers and unavailable perf counters are skipped.
+
+`presence` and `presence-explicit` compare direct optional-integer conditions
+against `value != None` using the same dynamically returned values. Run them with
+`--workload presence --workload presence-explicit --count 100000`. The initial
+measurements and limitations are in the [enhancement report](../../docs/compiler/enhancement-report.md).
 
 ## Recorded Linux run
 
@@ -21,7 +26,7 @@ Host: Linux-7.3.5-2-cachyos-eac-x86_64-with-glibc2.44. CPU: AMD Ryzen 5 5600X 6-
 - clang version 23.1.5
 
 Count: 10000; one warmup, 7 timed executions per configuration.
-All 120 configurations completed and matched outputs. Values below are median
+All 120 configurations for the original 12 workloads completed and matched outputs. Values below are median
 wall time in milliseconds, including process startup. This is one local run;
 small differences can be noise. The fixed sorting inputs particularly favor
 constant evaluation in mature C compilers. These results do not establish parity.

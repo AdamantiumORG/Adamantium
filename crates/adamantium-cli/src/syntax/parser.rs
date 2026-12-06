@@ -1066,6 +1066,16 @@ impl Parser {
                 (Token::Symbol('>'), Some(Token::Symbol('='))) => {
                     Some((Comparison::GreaterEqual, true))
                 }
+                // A presence suffix is complete only immediately before the
+                // branch block. Keep existing `a < -b` comparisons unchanged.
+                (Token::Symbol('<'), Some(Token::Symbol('-')))
+                    if self
+                        .tokens
+                        .get(self.cursor + 2)
+                        .is_some_and(|(token, _)| *token == Token::Symbol('{')) =>
+                {
+                    None
+                }
                 (Token::Symbol('<'), _) => Some((Comparison::Less, false)),
                 (Token::Symbol('>'), _) => Some((Comparison::Greater, false)),
                 _ => None,
@@ -1648,7 +1658,11 @@ impl Parser {
         };
         Ok(match keyword.as_str() {
             "if" => {
-                let condition = self.expression(0)?;
+                let mut condition = self.expression(0)?;
+                if self.take(Token::Symbol('<')) {
+                    self.symbol('-')?;
+                    condition = Expr::Present(Box::new(condition));
+                }
                 let yes = self.block()?;
                 let no = if self.take_word("else") {
                     self.block()?
@@ -2909,6 +2923,7 @@ fn validate_expr(expr: &Expr, signatures: &HashMap<String, (usize, usize)>) -> R
         Expr::Negate(expr)
         | Expr::Positive(expr)
         | Expr::Not(expr)
+        | Expr::Present(expr)
         | Expr::Annotated(expr, _)
         | Expr::Cast(expr, _, _) => validate_expr(expr, signatures),
         Expr::Construct(_, fields) => {

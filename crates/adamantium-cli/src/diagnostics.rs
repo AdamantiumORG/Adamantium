@@ -367,6 +367,7 @@ fn visit(expr: &Expr, reads: &mut HashSet<usize>, calls: &mut HashSet<String>) {
         Expr::Negate(expr)
         | Expr::Positive(expr)
         | Expr::Not(expr)
+        | Expr::Present(expr)
         | Expr::Annotated(expr, _)
         | Expr::Cast(expr, _, _) => visit(expr, reads, calls),
         Expr::Construct(_, fields) => {

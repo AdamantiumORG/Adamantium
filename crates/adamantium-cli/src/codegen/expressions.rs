@@ -16,6 +16,7 @@ impl Generator {
                 ));
             }
             Kind::Variable(slot) => self.load(*slot),
+            Kind::Test(test, value) => self.value_test(*test, value),
             Kind::Call(name, arguments) => self.call(name, arguments),
             Kind::Collection(op, key, value, arguments, line) => {
                 let mut slots = Vec::new();

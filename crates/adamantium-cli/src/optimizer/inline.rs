@@ -88,6 +88,7 @@ fn rewrite_expression(e: &mut Expression, rewrite: &mut impl FnMut(&mut Expressi
     match &mut e.kind {
         Kind::Negate(a)
         | Kind::Not(a)
+        | Kind::Test(_, a)
         | Kind::Convert(a)
         | Kind::Unwrap(a, _)
         | Kind::StringLength(a, _)

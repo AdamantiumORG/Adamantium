@@ -19,6 +19,44 @@ impl Generator {
         self.emit("    test rax, rax\n    sete al\n    movzx eax, al\n    xor edx, edx");
     }
 
+    pub(super) fn value_test(&mut self, test: adamantium_ir::typed::ValueTest, value: &Expression) {
+        use adamantium_ir::typed::ValueTest;
+        self.expression(value);
+        let absent = self.label("value_absent");
+        let done = self.label("value_test_done");
+        let mut ty = value.ty;
+        loop {
+            match ty {
+                Type::None => {
+                    self.emit("    xor eax, eax");
+                    break;
+                }
+                Type::Optional(inner) => {
+                    self.emit(format!("    test rdx, rdx\n    jz {absent}"));
+                    if test == ValueTest::Present {
+                        self.emit("    mov eax, 1");
+                        break;
+                    }
+                    ty = Type::from_id(inner).expect("checked optional type");
+                    if ty.wide_optional_value() {
+                        self.emit("    mov r11, rax\n    mov rax, [r11]\n    mov rdx, [r11 + 8]");
+                    }
+                }
+                Type::Bool if test == ValueTest::Truthy => {
+                    self.emit("    test rax, rax\n    setne al\n    movzx eax, al");
+                    break;
+                }
+                _ => {
+                    self.emit("    mov eax, 1");
+                    break;
+                }
+            }
+        }
+        self.emit(format!(
+            "    jmp {done}\n{absent}:\n    xor eax, eax\n{done}:\n    xor edx, edx"
+        ));
+    }
+
     pub(super) fn logical_operation(
         &mut self,
         operator: LogicalOperator,

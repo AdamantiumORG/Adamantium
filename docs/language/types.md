@@ -41,6 +41,9 @@ var first = greeting[0];
 or `None` can be assigned to it. `HashMap<K,V>.get(key)` returns `Optional[V]`.
 Compare the result with `None`, print it directly, or use `get_or(key, fallback)`
 when a concrete `V` is needed.
+Conditions also accept optional values directly; `if value <- { ... }` checks
+presence independently of a boolean payload. See [control flow](control-flow.md)
+for the distinction between an absent value and a present `false`.
 
 ```adamantium
 fun maybe_number() result:Optional[int] {

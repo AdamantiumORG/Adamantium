@@ -1,0 +1,354 @@
+{
+  "host": "Linux-7.3.6-3-cachyos-x86_64-with-glibc2.44",
+  "cpu": "AMD Ryzen 5 5600X 6-Core Processor",
+  "versions": {
+    "adamantium": "adamantium 0.1.0",
+    "gcc": "gcc (GCC) 16.2.1 20261122",
+    "clang": "clang version 23.1.5"
+  },
+  "count": 100000,
+  "iterations": 7,
+  "warmups": 1,
+  "perf_requested": false,
+  "perf_available": false,
+  "results": [
+    {
+      "workload": "presence",
+      "compiler": "adamantium",
+      "level": "-O0",
+      "compile_ms": 399.695062,
+      "executable_bytes": 14441576,
+      "median_run_ms": 10.738579,
+      "min_run_ms": 10.161092,
+      "max_run_ms": 11.489037,
+      "peak_rss_kb": 3564,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence",
+      "compiler": "adamantium",
+      "level": "-O1",
+      "compile_ms": 396.073388,
+      "executable_bytes": 14441576,
+      "median_run_ms": 11.133009,
+      "min_run_ms": 10.104465,
+      "max_run_ms": 14.29554,
+      "peak_rss_kb": 3652,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence",
+      "compiler": "adamantium",
+      "level": "-O2",
+      "compile_ms": 401.220929,
+      "executable_bytes": 14441760,
+      "median_run_ms": 7.674406,
+      "min_run_ms": 7.300716,
+      "max_run_ms": 7.879807,
+      "peak_rss_kb": 3624,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence",
+      "compiler": "adamantium",
+      "level": "-O3",
+      "compile_ms": 393.202669,
+      "executable_bytes": 14441760,
+      "median_run_ms": 7.249098,
+      "min_run_ms": 6.810224,
+      "max_run_ms": 8.906338,
+      "peak_rss_kb": 3636,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence",
+      "compiler": "adamantium",
+      "level": "-Os",
+      "compile_ms": 394.548404,
+      "executable_bytes": 14441760,
+      "median_run_ms": 7.077662,
+      "min_run_ms": 6.770669,
+      "max_run_ms": 7.575759,
+      "peak_rss_kb": 3660,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence",
+      "compiler": "adamantium",
+      "level": "-Oz",
+      "compile_ms": 401.2545,
+      "executable_bytes": 14441760,
+      "median_run_ms": 7.09777,
+      "min_run_ms": 6.617537,
+      "max_run_ms": 8.226094,
+      "peak_rss_kb": 3188,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence",
+      "compiler": "gcc",
+      "level": "-O2",
+      "compile_ms": 74.140581,
+      "executable_bytes": 16048,
+      "median_run_ms": 0.490953,
+      "min_run_ms": 0.422533,
+      "max_run_ms": 0.547,
+      "peak_rss_kb": 2020,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence",
+      "compiler": "gcc",
+      "level": "-O3",
+      "compile_ms": 35.605952,
+      "executable_bytes": 16048,
+      "median_run_ms": 0.480112,
+      "min_run_ms": 0.396834,
+      "max_run_ms": 0.549525,
+      "peak_rss_kb": 2020,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence",
+      "compiler": "clang",
+      "level": "-O2",
+      "compile_ms": 83.269762,
+      "executable_bytes": 16072,
+      "median_run_ms": 0.424236,
+      "min_run_ms": 0.386154,
+      "max_run_ms": 0.505421,
+      "peak_rss_kb": 2020,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence",
+      "compiler": "clang",
+      "level": "-O3",
+      "compile_ms": 46.965391,
+      "executable_bytes": 16072,
+      "median_run_ms": 0.400501,
+      "min_run_ms": 0.380403,
+      "max_run_ms": 0.502355,
+      "peak_rss_kb": 2020,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "adamantium",
+      "level": "-O0",
+      "compile_ms": 393.840817,
+      "executable_bytes": 14441488,
+      "median_run_ms": 11.976272,
+      "min_run_ms": 11.195318,
+      "max_run_ms": 14.215888,
+      "peak_rss_kb": 3604,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "adamantium",
+      "level": "-O1",
+      "compile_ms": 401.406365,
+      "executable_bytes": 14441488,
+      "median_run_ms": 12.475181,
+      "min_run_ms": 11.578235,
+      "max_run_ms": 16.934335,
+      "peak_rss_kb": 3672,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "adamantium",
+      "level": "-O2",
+      "compile_ms": 398.191713,
+      "executable_bytes": 14441672,
+      "median_run_ms": 8.445792,
+      "min_run_ms": 7.705685,
+      "max_run_ms": 8.738247,
+      "peak_rss_kb": 3636,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "adamantium",
+      "level": "-O3",
+      "compile_ms": 397.423272,
+      "executable_bytes": 14441672,
+      "median_run_ms": 8.848317,
+      "min_run_ms": 8.556042,
+      "max_run_ms": 9.474947,
+      "peak_rss_kb": 3708,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "adamantium",
+      "level": "-Os",
+      "compile_ms": 404.861247,
+      "executable_bytes": 14441672,
+      "median_run_ms": 8.672032,
+      "min_run_ms": 7.767914,
+      "max_run_ms": 9.89219,
+      "peak_rss_kb": 3580,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "adamantium",
+      "level": "-Oz",
+      "compile_ms": 409.523287,
+      "executable_bytes": 14441672,
+      "median_run_ms": 9.21255,
+      "min_run_ms": 8.548115,
+      "max_run_ms": 9.445723,
+      "peak_rss_kb": 3612,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "gcc",
+      "level": "-O2",
+      "compile_ms": 29.945754,
+      "executable_bytes": 16048,
+      "median_run_ms": 0.477728,
+      "min_run_ms": 0.407474,
+      "max_run_ms": 0.532733,
+      "peak_rss_kb": 2020,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "gcc",
+      "level": "-O3",
+      "compile_ms": 38.026222,
+      "executable_bytes": 16048,
+      "median_run_ms": 0.460174,
+      "min_run_ms": 0.402225,
+      "max_run_ms": 0.492736,
+      "peak_rss_kb": 2012,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "clang",
+      "level": "-O2",
+      "compile_ms": 47.601851,
+      "executable_bytes": 16072,
+      "median_run_ms": 0.406142,
+      "min_run_ms": 0.390111,
+      "max_run_ms": 0.529797,
+      "peak_rss_kb": 2020,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    },
+    {
+      "workload": "presence-explicit",
+      "compiler": "clang",
+      "level": "-O3",
+      "compile_ms": 44.133459,
+      "executable_bytes": 16072,
+      "median_run_ms": 0.463922,
+      "min_run_ms": 0.411412,
+      "max_run_ms": 0.490993,
+      "peak_rss_kb": 2020,
+      "instructions": null,
+      "branch_misses": null,
+      "cache_misses": null
+    }
+  ],
+  "scope": "Synthetic optional presence microbenchmarks; generated program wall times include process startup. Not system capacity or general language performance.",
+  "optimizer_scaling": {
+    "method": "release unit benchmark; one warmup, seven independent clones; timing excludes construction, clone and drop; 1000 and 10000 distinct straight-line scalar assignments",
+    "baseline": {
+      "1000": {
+        "median_us": 2894.202,
+        "min_us": 2871.749,
+        "max_us": 4251.011
+      },
+      "10000": {
+        "median_us": 285799.179,
+        "min_us": 277104.115,
+        "max_us": 288944.485
+      },
+      "growth": 98.749
+    },
+    "after_initial": {
+      "1000": {
+        "median_us": 409.461,
+        "min_us": 321.954,
+        "max_us": 477.46
+      },
+      "10000": {
+        "median_us": 3650.582,
+        "min_us": 3302.598,
+        "max_us": 4680.616
+      },
+      "growth": 8.916
+    },
+    "after_verification": {
+      "1000": {
+        "median_us": 412.874,
+        "min_us": 388.538,
+        "max_us": 491.845
+      },
+      "10000": {
+        "median_us": 3725.648,
+        "min_us": 3046.467,
+        "max_us": 4804.567
+      },
+      "growth": 9.024
+    },
+    "limitations": "No full compilation speedup or optimizer allocation/RSS improvement inferred. Verification rerun overlapped other checks.",
+    "after_settled": {
+      "1000": {
+        "median_us": 412.203,
+        "min_us": 350.025,
+        "max_us": 513.064
+      },
+      "10000": {
+        "median_us": 3162.216,
+        "min_us": 3077.976,
+        "max_us": 3849.12
+      },
+      "growth": 7.672,
+      "note": "After excluding permanently unusable self-write keys, measured with no other verification commands running."
+    }
+  }
+}

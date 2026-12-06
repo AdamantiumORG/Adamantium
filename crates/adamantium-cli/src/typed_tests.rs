@@ -424,7 +424,7 @@ fn checks_comparisons_conditions_and_integer_ranges() {
     .unwrap();
     assert_eq!(program.functions[0].types.last(), Some(&Type::U8));
     for source in [
-        "fun main() { if 1 {} }",
+        "fun main() { assert(1); }",
         "fun main() { for i in 0.0..2.0 {} }",
         "fun main() { var a = true < false; }",
     ] {

@@ -32,6 +32,12 @@ pub mod typed {
     use super::HashMap;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum ValueTest {
+        Truthy,
+        Present,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum ArithmeticOperator {
         Add,
         Subtract,
@@ -69,6 +75,7 @@ pub mod typed {
         Variable(usize),
         Negate(Box<Expression<T, V>>),
         Not(Box<Expression<T, V>>),
+        Test(ValueTest, Box<Expression<T, V>>),
         Binary(
             ArithmeticOperator,
             Box<Expression<T, V>>,

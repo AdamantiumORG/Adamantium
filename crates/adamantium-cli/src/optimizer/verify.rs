@@ -155,6 +155,7 @@ impl Visitor for Verifier<'_> {
             Kind::Not(a) if a.ty != Type::Bool || e.ty != Type::Bool => {
                 self.fail("not operand is not bool")
             }
+            Kind::Test(_, _) if e.ty != Type::Bool => self.fail("value test result is not bool"),
             Kind::Negate(a) if a.ty != e.ty => self.fail("negation operand type disagrees"),
             _ => {}
         }

@@ -408,6 +408,7 @@ fn optimize_expression(expression: &mut Expression, constants: &mut HashMap<usiz
     match &mut expression.kind {
         Kind::Negate(value)
         | Kind::Not(value)
+        | Kind::Test(_, value)
         | Kind::Convert(value)
         | Kind::Dereference(value)
         | Kind::StringLength(value, _)
@@ -470,6 +471,26 @@ fn invalidate_offset_argument(
 
 fn fold(expression: &mut Expression) {
     let folded = match &expression.kind {
+        Kind::Test(test, value) => constant(value).and_then(|constant| {
+            use adamantium_ir::typed::ValueTest;
+            let truth = match value.ty {
+                Type::None => false,
+                Type::Optional(_) if constant.hi == 0 => false,
+                _ if *test == ValueTest::Present => true,
+                Type::Bool => constant.lo != 0,
+                Type::Optional(inner) => match Type::from_id(inner)? {
+                    Type::Bool => constant.lo != 0,
+                    Type::None => false,
+                    Type::Optional(_) => return None,
+                    _ => true,
+                },
+                _ => true,
+            };
+            Some(Value {
+                lo: u64::from(truth),
+                hi: 0,
+            })
+        }),
         Kind::Negate(value) => constant(value).and_then(|value| {
             types::operation(4, expression.ty, value, Value::default(), Value::default()).ok()
         }),
@@ -585,7 +606,7 @@ fn comparison_code(operator: ComparisonOperator) -> u32 {
 fn pure(expression: &Expression) -> bool {
     match &expression.kind {
         Kind::Constant(_) | Kind::String(_) | Kind::Variable(_) | Kind::Address(_) => true,
-        Kind::Not(v) => pure(v),
+        Kind::Not(v) | Kind::Test(_, v) => pure(v),
         Kind::Logical(_, a, b) => pure(a) && pure(b),
         Kind::Negate(_)
         | Kind::Convert(_)
@@ -612,6 +633,7 @@ fn collect_used_expression(expression: &Expression, used: &mut HashSet<usize>) {
         }
         Kind::Negate(v)
         | Kind::Not(v)
+        | Kind::Test(_, v)
         | Kind::Convert(v)
         | Kind::Unwrap(v, _)
         | Kind::StringLength(v, _)
@@ -746,6 +768,7 @@ fn collect_calls_expression(expression: &Expression, calls: &mut VecDeque<String
         }
         Kind::Negate(v)
         | Kind::Not(v)
+        | Kind::Test(_, v)
         | Kind::Convert(v)
         | Kind::Unwrap(v, _)
         | Kind::StringLength(v, _)
@@ -858,6 +881,30 @@ mod tests {
             ty,
             kind: Kind::Variable(slot),
         }
+    }
+
+    #[test]
+    fn folds_scalar_truthiness_and_presence_conditions() {
+        let parsed = crate::syntax::parse_modules_with_mode(&[(String::new(),
+            "fun main() { if 0 { print.newline(1); } if None { print.newline(2); } if false <- { print.newline(3); } var missing=None:Optional[int]; if missing <- { print.newline(4); } var flag=false:Optional[bool]; if flag { print.newline(5); } }".into())], false).unwrap();
+        let input = crate::typed::check(&parsed).unwrap();
+        let output = optimize(input, "main", Level::O1);
+        let instructions = &output.functions[0].instructions;
+        assert!(
+            !instructions
+                .iter()
+                .any(|instruction| matches!(instruction, Instruction::If(..)))
+        );
+        let printed = instructions
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Instruction::Print(expression, _) => {
+                    Some(constant(expression).unwrap().integer(Type::I32))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(printed, [1, 3]);
     }
 
     #[test]

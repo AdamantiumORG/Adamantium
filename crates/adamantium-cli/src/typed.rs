@@ -441,7 +441,7 @@ impl Checker<'_> {
             }),
             Expr::Field(_, _, _) | Expr::MethodCall(_, _, _, _) => None,
             Expr::Negate(e) | Expr::Positive(e) => self.hint(e),
-            Expr::Not(_) | Expr::Logical(_, _, _) => Some(Type::Bool),
+            Expr::Not(_) | Expr::Present(_) | Expr::Logical(_, _, _) => Some(Type::Bool),
             Expr::Binary(_, a, b) => match (self.hint(a), self.hint(b)) {
                 (Some(Type::String), Some(Type::String)) => Some(Type::String),
                 (Some(a), Some(b)) => promoted(a, b).ok(),
@@ -494,6 +494,13 @@ impl Checker<'_> {
     }
     fn expression(&mut self, expr: &Expr, expected: Option<Type>) -> Result<Expression, String> {
         let result = match expr {
+            Expr::Present(value) => Expression {
+                ty: Type::Bool,
+                kind: Kind::Test(
+                    adamantium_ir::typed::ValueTest::Present,
+                    Box::new(self.expression(value, None)?),
+                ),
+            },
             Expr::Integer(value) => {
                 let ty = expected.filter(|t| t.numeric()).unwrap_or(Type::I32);
                 Expression {
@@ -923,6 +930,17 @@ impl Checker<'_> {
             Ok(result)
         }
     }
+    fn condition(&mut self, source: &Expr) -> Result<Expression, String> {
+        let value = self.expression(source, None)?;
+        if value.ty == Type::Bool {
+            return Ok(value);
+        }
+        Ok(Expression {
+            ty: Type::Bool,
+            kind: Kind::Test(adamantium_ir::typed::ValueTest::Truthy, Box::new(value)),
+        })
+    }
+
     fn statement(&mut self, statement: &Statement) -> Result<Instruction, String> {
         Ok(match statement {
             Statement::Noop(_) => Instruction::Noop,
@@ -1079,7 +1097,7 @@ impl Checker<'_> {
             }
             Statement::MethodCall(expr) => Instruction::Call(self.expression(expr, None)?),
             Statement::If(condition, yes, no) => Instruction::If(
-                self.expression(condition, Some(Type::Bool))?,
+                self.condition(condition)?,
                 yes.iter()
                     .map(|s| self.statement(s))
                     .collect::<Result<_, _>>()?,
@@ -1088,13 +1106,13 @@ impl Checker<'_> {
                     .collect::<Result<_, _>>()?,
             ),
             Statement::While(condition, body) => Instruction::While(
-                self.expression(condition, Some(Type::Bool))?,
+                self.condition(condition)?,
                 body.iter()
                     .map(|s| self.statement(s))
                     .collect::<Result<_, _>>()?,
             ),
             Statement::Until(condition, body) => Instruction::Until(
-                self.expression(condition, Some(Type::Bool))?,
+                self.condition(condition)?,
                 body.iter()
                     .map(|s| self.statement(s))
                     .collect::<Result<_, _>>()?,

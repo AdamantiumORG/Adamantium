@@ -42,6 +42,7 @@ pub enum Expr {
     Negate(Box<Expr>),
     Positive(Box<Expr>),
     Not(Box<Expr>),
+    Present(Box<Expr>),
     Binary(Operator, Box<Expr>, Box<Expr>),
     Logical(LogicalOperator, Box<Expr>, Box<Expr>),
     Compare(Comparison, Box<Expr>, Box<Expr>),

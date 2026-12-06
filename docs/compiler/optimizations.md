@@ -88,6 +88,16 @@ inside straight-line assignment sequences. It invalidates values on operand
 or result writes, and stops at calls, memory operations and control-flow
 boundaries. It never caches heap reads or floating-point computations. A repeated
 checked operation can be reused only after the earlier evaluation succeeded.
+Operand and result write versions make invalidation independent of cache size;
+there is no full-cache scan per assignment. Obsolete keys can remain until the
+next boundary or block end, with storage bounded by the expressions in that
+source block. Hashing still visits the expression tree, so this does not bound
+the cost of arbitrarily deep expressions.
+
+Truthiness and presence are typed boolean IR tests. Constant scalar/tag checks
+fold through the existing constant and branch-elimination pass; effectful
+operands remain evaluated once. Neither backend needs a runtime helper or
+allocation to perform a check. See [conditional semantics](../language/control-flow.md).
 
 Backward liveness removes overwritten or unused scalar stores. Effectful and
 potentially trapping right-hand sides remain executable expressions. Address-taken
@@ -144,6 +154,8 @@ python3 scripts/benchmark-native.py --iterations 7 --count 10000 --output result
 python3 scripts/benchmark-native.py --workload integer --workload calls --count 100000 --perf
 python3 -m unittest discover -s scripts/tests -p 'test_benchmark_native.py'
 cargo test --locked -p adamantium-cli --test optimization -- --ignored
+cargo test --locked --release -p adamantium-cli --bin adamantium value_numbering_scaling -- --ignored --nocapture
+python3 scripts/benchmark-native.py --workload presence --workload presence-explicit --iterations 7 --count 100000
 ```
 
 The native suite covers integer and floating-point arithmetic, arrays, strings,

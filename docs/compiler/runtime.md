@@ -35,23 +35,24 @@ and List copies allocate one exact-size `Value` buffer and copy it directly.
 
 ## Allocation and lifetime policy
 
-Adamantium 0.1 uses process-lifetime allocation. Heap storage created for
-objects, Lists, concatenated strings, optional wide values, and runtime error
-messages remains valid until the process exits. The operating system reclaims
-the allocation set at shutdown. There is no tracing garbage collector,
-reference counter, manual `free`, or background collector.
+Runtime-owned strings, objects, Lists and boxed optional payloads are registered
+in managed storage. Generated functions register initialized value frames;
+safepoints trace those roots and reclaim unreachable registered allocations.
+The collector is nonmoving, follows aggregate and optional payloads, and
+recognizes interior object/string pointers. Collection is amortized over new
+allocations rather than tracing at every statement.
 
-This policy is deliberate for the current value semantics. It gives generated
-code stable addresses and prevents physical use-after-free and double-free
-while aliases, offsets, and lifecycle rules are still evolving. `remove`
-invalidates a source binding and runs its language lifecycle hook. It does not
-release the underlying allocation.
+This is an existing synchronous tracing collector, not an optional or background
+collector. Generated programs currently execute on one thread. Collection's
+unsafe API requires every live alias to be reachable from the registered roots
+and no concurrent heap access from other threads. These requirements matter for
+embedding and FFI; the implementation does not prove complete memory safety for
+arbitrary callers of its unsafe APIs.
 
-The tradeoff is that memory use grows with allocations during a long-running
-process. Programs that continuously create temporary objects or strings do not
-yet return that storage early. A future reclamation implementation must retain
-stable addresses for live offsets, preserve value-copy semantics, and pass the
-memory-safety regression suite before replacing this policy.
+`remove` invalidates a source binding and runs its language lifecycle hook. It
+does not directly free the underlying allocation; other live roots may retain
+it. Scalar operations allocate no managed storage. No manual `free`, allocator
+selection interface or compiler switch disabling collection is exposed.
 
 ## Error state
 
@@ -87,6 +88,6 @@ not add allocation to scalar fast paths.
 
 Returning from `main` uses normal platform shutdown. Explicit `exit()` returns
 the requested code immediately. In both cases the operating system reclaims
-process-lifetime storage. No Adamantium destructor may depend on a runtime heap
+remaining storage. No Adamantium destructor may depend on a runtime heap
 sweep; source-level `__remove__` hooks run according to compiler lifecycle
 rules before this boundary.

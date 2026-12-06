@@ -68,6 +68,7 @@ pub(super) fn visit_expression(e: &Expression, visitor: &mut impl Visitor) {
     match &e.kind {
         Kind::Negate(a)
         | Kind::Not(a)
+        | Kind::Test(_, a)
         | Kind::Convert(a)
         | Kind::Unwrap(a, _)
         | Kind::StringLength(a, _)
