@@ -756,3 +756,22 @@ fun main() {
         assert!(check(&parsed).is_err(), "accepted {body}");
     }
 }
+
+#[test]
+fn bundled_algorithms_load_dependencies_and_check_argument_types() {
+    for source in [
+        "pack std/stats; use std/stats:[median,variance]; fun main() { print.newline(median(List[3.0,1.0,2.0])); print.newline(variance(List[1.0])); }",
+        "pack std/math; pack std/lists; fun main() { print.newline(std/math:gcd(54,24)); var a=std/lists:sorted<int>(List[2,1]); print.newline(a[0]); }",
+    ] {
+        let parsed = syntax::parse_modules(&[(String::new(), source.into())]).unwrap();
+        check(&parsed).unwrap();
+    }
+    for source in [
+        "pack std/math; use std/math:[gcd]; fun main() { gcd(1.5,2); }",
+        "pack std/stats; use std/stats:[mean]; fun main() { mean(List[true,false]); }",
+        "pack std/lists; use std/lists:[contains]; fun main() { contains<int>(List[1,2],\"bad\"); }",
+    ] {
+        let parsed = syntax::parse_modules(&[(String::new(), source.into())]).unwrap();
+        assert!(check(&parsed).is_err(), "accepted {source}");
+    }
+}

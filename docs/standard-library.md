@@ -158,6 +158,72 @@ The Rust host module also exports `HashMap`, `HashSet`, and `VecDeque` from
 `std::collections`, alongside `hash_key` and the existing List helpers.
 `VecDeque` currently has a Rust host API only.
 
+## Bundled mathematics, lists, and statistics
+
+`std/math`, `std/lists`, and `std/stats` are implemented in Adamantium and
+bundled with the compiler. They need no installed packages and work with both
+native backends. Import only the functions you need:
+
+```adamantium
+pack std/math;
+pack std/lists;
+pack std/stats;
+use std/math:[clamp,pow,gcd];
+use std/lists:[sorted,rotated];
+use std/stats:[mean,median,variance];
+
+fun main() {
+    var scores = List[2.0,4.0,4.0,4.0,5.0,5.0,7.0,9.0];
+    print.newline(mean(scores));       // 5
+    print.newline(median(scores));     // 4.5
+    print.newline(variance(scores));   // 4 (population variance)
+    var ordered = sorted<int>(List[3,1,2]);
+    print.newline(ordered[0]);         // 1
+    print.newline(pow(2.0,-3));         // 0.125
+}
+```
+
+Qualified calls such as `std/math:gcd(54,24)` also work after `pack std/math;`.
+Importing `std/stats` automatically loads its bundled `std/lists` dependency.
+These are language APIs; the Rust host `math` API listed above is separate.
+
+| Module | Functions and result types |
+| --- | --- |
+| `std/math` | `abs(value)`, `min(a,b)`, `max(a,b)`, `clamp(value,low,high)`, `square(value)`, `cube(value)` → `f64` |
+| `std/math` | `lerp(a,b,t)`, `inverse_lerp(a,b,value)`, `remap(value,in_low,in_high,out_low,out_high)` → `f64` |
+| `std/math` | `degrees(radians)`, `radians(degrees)`, `pow(base:f64,exponent:int)` → `f64` |
+| `std/math` | `sign(value:f64)`, `gcd(a:int,b:int)`, `lcm(a:int,b:int)`, `factorial(n:int)` → `int` |
+| `std/lists` | `length<T>(values)`, `count<T>(values,needle)`, `index_of<T>(values,needle)`, `last_index_of<T>(values,needle)` → `int` |
+| `std/lists` | `is_empty<T>(values)`, `contains<T>(values,needle)` → `bool` |
+| `std/lists` | `first<T>(values)`, `last<T>(values)` → `T` |
+| `std/lists` | `reversed<T>(values)`, `sorted<T>(values)`, `filled<T>(values,value)`, `rotated<T>(values,steps:int)` → `List[T]` |
+| `std/stats` | `sum`, `product`, `mean`, `minimum`, `maximum`, `median`, `variance`, `span`: each takes `List[f64]` and returns `f64` |
+
+All unspecified math arguments above are `f64`. List functions require explicit
+type arguments. Equality searches require a type supporting `==`; sorting
+requires a type supporting `<=`. Transformations return independent copies and
+preserve the input length. `sorted` uses stable insertion sort (quadratic time),
+while the other list operations take linear time. Positive rotation steps move
+elements right, negative steps move them left, and steps wrap by list length.
+Rotating or sorting an empty list returns an empty list. Missing search values
+return index `-1`. `first` and `last` raise a recoverable error on empty lists.
+
+`lerp` extrapolates when `t` is outside `[0,1]`; `inverse_lerp` and `remap` do
+not clamp. Equal input endpoints and reversed clamp bounds raise recoverable
+errors. `pow` uses an integer exponent and exponentiation by squaring; `0^0`
+is `1`, and zero to a negative exponent raises a recoverable error. `gcd` and
+`lcm` require nonnegative integers; `gcd(0,0)` and `lcm(0,n)` return zero.
+`factorial(0)` is one, and negative arguments raise recoverable errors.
+Integer overflow follows the normal checked arithmetic rules.
+
+Empty statistical inputs give `sum = 0` and `product = 1`; the other statistics
+raise recoverable errors. `median` sorts a copy and averages the two central
+values for an even length. `variance` uses Welford's recurrence and divides by
+population size (one element gives zero). `span` is maximum minus minimum.
+Floating-point operations follow normal `f64` arithmetic and rounding; these
+APIs do not provide special handling for NaN, infinity, or floating overflow.
+Use `try` to handle the documented input errors.
+
 ## Networking example
 
 The current networking contract is exposed to runtime and package adapters by

@@ -1,0 +1,23 @@
+pack std/math;
+pack std/lists;
+pack std/stats;
+use std/math:[clamp,pow,gcd];
+use std/lists:[sorted,rotated];
+use std/stats:[mean,median,variance];
+
+fun main() {
+    var scores = List[2.0,4.0,4.0,4.0,5.0,5.0,7.0,9.0];
+    print.newline("Mean, median, population variance:");
+    print.newline(mean(scores));
+    print.newline(median(scores));
+    print.newline(variance(scores));
+
+    var ordered = sorted<int>(List[3,1,4,2]);
+    print.newline("Sorted, then rotated right:");
+    for value in rotated<int>(ordered,1) { print.newline(value); }
+
+    print.newline("Clamped value, negative power, greatest common divisor:");
+    print.newline(clamp(120.0,0.0,100.0));
+    print.newline(pow(2.0,-3));
+    print.newline(gcd(54,24));
+}

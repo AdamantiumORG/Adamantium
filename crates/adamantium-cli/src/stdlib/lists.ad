@@ -1,0 +1,83 @@
+// Transformations copy their input. Index results use -1 for no match.
+pub fun length<T>(values:List[T]) result:int {
+    result=0;
+    for value in values { result=result+1; }
+}
+pub fun is_empty<T>(values:List[T]) result:bool { result=true;
+    for value in values { result=false; } }
+pub fun first<T>(values:List[T]) result:T {
+    var n=0;
+    for value in values { n=n+1; }
+    if n==0 { panic("first: empty list"); }
+    result=values[0];
+}
+pub fun last<T>(values:List[T]) result:T {
+    var n=0;
+    for value in values { n=n+1; }
+    if n==0 { panic("last: empty list"); }
+    result=values[n-1];
+}
+pub fun contains<T>(values:List[T],needle:T) result:bool {
+    result=false;
+    for value in values { if value==needle { result=true; } }
+}
+pub fun count<T>(values:List[T],needle:T) result:int {
+    result=0;
+    for value in values { if value==needle { result=result+1; } }
+}
+pub fun index_of<T>(values:List[T],needle:T) result:int {
+    result= -1;
+    var i=0;
+    for value in values {
+        if value==needle and result== -1 { result=i; }
+        i=i+1;
+    }
+}
+pub fun last_index_of<T>(values:List[T],needle:T) result:int {
+    result= -1;
+    var i=0;
+    for value in values { if value==needle { result=i; } i=i+1; }
+}
+pub fun reversed<T>(values:List[T]) result:List[T] {
+    result=values;
+    var n=0;
+    for value in values { n=n+1; }
+    var i=0;
+    while i<n { result[i]=values[n-i-1]; i=i+1; }
+}
+pub fun filled<T>(values:List[T],value:T) result:List[T] {
+    result=values;
+    var n=0;
+    for value in values { n=n+1; }
+    var i=0;
+    while i<n { result[i]=value; i=i+1; }
+}
+pub fun rotated<T>(values:List[T],steps:int) result:List[T] {
+    result=values;
+    var n=0;
+    for value in values { n=n+1; }
+    if n>0 {
+        var shift=steps%n;
+        if shift<0 { shift=shift+n; }
+        var i=0;
+        while i<n { result[(i+shift)%n]=values[i]; i=i+1; }
+    }
+}
+// Stable insertion sort, intended for small lists.
+pub fun sorted<T>(values:List[T]) result:List[T] {
+    result=values;
+    var n=0;
+    for value in values { n=n+1; }
+    var i=1;
+    while i<n {
+        var value=result[i];
+        var j=i;
+        while j>0 {
+            if result[j-1]<=value { break; }
+            result[j]=result[j-1];
+            j=j-1;
+        }
+        result[j]=value;
+        i=i+1;
+    }
+}

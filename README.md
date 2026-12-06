@@ -118,6 +118,7 @@ Explore complete projects in [`examples`](examples/README.md).
 - Functions, classes, enums, traits, generics, lists, and optional values
 - `if`, exhaustive `match`, `for`, `while`, `until`, and `loop`
 - Modules through `pack` and `use`
+- Bundled math, generic List algorithms, and descriptive statistics (`std/math`, `std/lists`, `std/stats`)
 - Checked aliases, offsets, lifecycle hooks, and memory diagnostics
 - WASI packages with explicit imports, integrity checks, and runtime limits
 - Built-in project and language test runners

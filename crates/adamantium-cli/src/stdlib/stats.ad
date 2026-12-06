@@ -1,0 +1,48 @@
+pack std/lists;
+use std/lists:[length,sorted];
+
+pub fun sum(values:List[f64]) result:f64 {
+    result=0.0;
+    for value in values { result=result+value; }
+}
+pub fun product(values:List[f64]) result:f64 {
+    result=1.0;
+    for value in values { result=result*value; }
+}
+pub fun mean(values:List[f64]) result:f64 {
+    var n=length<f64>(values);
+    if n==0 { panic("mean: empty list"); }
+    result=sum(values)/n;
+}
+pub fun minimum(values:List[f64]) result:f64 {
+    if length<f64>(values)==0 { panic("minimum: empty list"); }
+    result=values[0];
+    for value in values { if value<result { result=value; } }
+}
+pub fun maximum(values:List[f64]) result:f64 {
+    if length<f64>(values)==0 { panic("maximum: empty list"); }
+    result=values[0];
+    for value in values { if value>result { result=value; } }
+}
+pub fun median(values:List[f64]) result:f64 {
+    var n=length<f64>(values);
+    if n==0 { panic("median: empty list"); }
+    var ordered=sorted<f64>(values);
+    result=ordered[n/2];
+    if n%2==0 { result=ordered[n/2-1]/2.0+ordered[n/2]/2.0; }
+}
+// Population variance, using Welford's numerically stable recurrence.
+pub fun variance(values:List[f64]) result:f64 {
+    var n=0;
+    var average=0.0;
+    var accumulated=0.0;
+    for value in values {
+        n=n+1;
+        var delta=value-average;
+        average=average+delta/n;
+        accumulated=accumulated+delta*(value-average);
+    }
+    if n==0 { panic("variance: empty list"); }
+    result=accumulated/n;
+}
+pub fun span(values:List[f64]) result:f64 { result=maximum(values)-minimum(values); }

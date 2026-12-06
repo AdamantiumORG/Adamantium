@@ -1,0 +1,67 @@
+// Floating-point helpers; integer helpers preserve checked arithmetic.
+pub fun abs(value:f64) result:f64 {
+    result=value;
+    if value<0.0 { result= -value; }
+}
+pub fun min(a:f64,b:f64) result:f64 {
+    result=a;
+    if b<a { result=b; }
+}
+pub fun max(a:f64,b:f64) result:f64 {
+    result=a;
+    if b>a { result=b; }
+}
+pub fun clamp(value:f64,low:f64,high:f64) result:f64 {
+    if low>high { panic("clamp: low exceeds high"); }
+    result=min(max(value,low),high);
+}
+pub fun sign(value:f64) result:int {
+    result=0;
+    if value<0.0 { result= -1; }
+    if value>0.0 { result=1; }
+}
+pub fun square(value:f64) result:f64 { result=value*value; }
+pub fun cube(value:f64) result:f64 { result=value*value*value; }
+pub fun lerp(a:f64,b:f64,t:f64) result:f64 { result=a+(b-a)*t; }
+pub fun inverse_lerp(a:f64,b:f64,value:f64) result:f64 {
+    if a==b { panic("inverse_lerp: endpoints must differ"); }
+    result=(value-a)/(b-a);
+}
+pub fun remap(value:f64,in_low:f64,in_high:f64,out_low:f64,out_high:f64) result:f64 {
+    result=lerp(out_low,out_high,inverse_lerp(in_low,in_high,value));
+}
+pub fun degrees(radians:f64) result:f64 { result=radians*57.29577951308232; }
+pub fun radians(degrees:f64) result:f64 { result=degrees*0.017453292519943295; }
+pub fun pow(base:f64,exponent:int) result:f64 {
+    var factor=base;
+    var remaining=exponent;
+    result=1.0;
+    // Divide the signed exponent directly, including the minimum integer.
+    if remaining<0 {
+        if base==0.0 { panic("pow: zero cannot have a negative exponent"); }
+        factor=1.0/base;
+    }
+    while remaining!=0 {
+        if remaining%2!=0 { result=result*factor; }
+        remaining=remaining/2;
+        if remaining!=0 { factor=factor*factor; }
+    }
+}
+pub fun gcd(a:int,b:int) result:int {
+    if a<0 or b<0 { panic("gcd: arguments must be nonnegative"); }
+    var x=a;
+    var y=b;
+    while y!=0 { var remainder=x%y; x=y; y=remainder; }
+    result=x;
+}
+pub fun lcm(a:int,b:int) result:int {
+    if a<0 or b<0 { panic("lcm: arguments must be nonnegative"); }
+    result=0;
+    if a!=0 and b!=0 { result=(a/gcd(a,b))*b; }
+}
+pub fun factorial(n:int) result:int {
+    if n<0 { panic("factorial: argument must be nonnegative"); }
+    result=1;
+    var i=2;
+    while i<=n { result=result*i; i=i+1; }
+}

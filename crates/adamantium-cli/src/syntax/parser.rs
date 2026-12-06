@@ -2351,6 +2351,9 @@ pub fn parse_modules_with_mode(
 ) -> Result<Program, String> {
     for (module, source) in [
         ("std/io", include_str!("../stdlib/io.ad")),
+        ("std/math", include_str!("../stdlib/math.ad")),
+        ("std/lists", include_str!("../stdlib/lists.ad")),
+        ("std/stats", include_str!("../stdlib/stats.ad")),
         ("std/collections", include_str!("../stdlib/collections.ad")),
     ] {
         if !files.iter().any(|(name, _)| name == module)

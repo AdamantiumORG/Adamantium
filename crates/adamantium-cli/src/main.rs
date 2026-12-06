@@ -1961,8 +1961,10 @@ fn load_modules(
                 modules
                     .into_iter()
                     .filter(|module| {
-                        !matches!(module.as_str(), "std/io" | "std/collections")
-                            && !local_packages.contains(module.as_str())
+                        !matches!(
+                            module.as_str(),
+                            "std/io" | "std/collections" | "std/math" | "std/lists" | "std/stats"
+                        ) && !local_packages.contains(module.as_str())
                     })
                     .collect()
             })
