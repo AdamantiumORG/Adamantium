@@ -19,6 +19,8 @@
 - [Standard library specification](standard-library.md)
 - [Async tasks, actors and channels](language/async.md)
 
+- [Random values and list shuffling](language/random.md)
+
 ## Tutorials
 
 - [Create and run a first project](tutorials/first-project.md)

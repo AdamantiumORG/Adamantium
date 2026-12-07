@@ -828,3 +828,32 @@ fn statement_type_errors_preserve_module_when_expressions_succeed() {
         .unwrap();
     assert_eq!(located.module, "");
 }
+
+#[test]
+fn random_namespace_preserves_number_and_list_types() {
+    checked(
+        r#"fun main() {
+        var unit = rng.random();
+        var integer = rng.random(1,100);
+        var decimal = rng.random(1.0,100.0);
+        var flag = rng.rng_bool();
+        var chance = rng.pick(1,100);
+        var word = rng.choise(List["a","b"]);
+        var words = rng.shuffle(List["a","b"]);
+        print.newline(word); print.newline(words[0]);
+    }"#,
+    )
+    .unwrap();
+    for body in [
+        "rng.random(1);",
+        "rng.random(true,false);",
+        "rng.choise(1);",
+        "rng.shuffle(1);",
+        "rng.pick(1.5,100);",
+    ] {
+        assert!(
+            checked(&format!("fun main() {{ {body} }}")).is_err(),
+            "accepted {body}"
+        );
+    }
+}

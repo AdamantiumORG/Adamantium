@@ -1,5 +1,6 @@
 mod asynchronous;
 mod collections;
+mod random;
 pub mod types;
 
 use std::cell::{Cell, RefCell};
@@ -475,7 +476,9 @@ pub unsafe extern "C" fn ad_evaluate(request: *mut Request) -> u32 {
     let Some(ty) = Type::from_id(request.ty) else {
         return 2;
     };
-    let result = if request.operation == 1000 {
+    let result = if (1100..=1105).contains(&request.operation) {
+        unsafe { random::evaluate(request, ty) }
+    } else if request.operation == 1000 {
         unsafe { asynchronous::evaluate(request) }
     } else if let Some(op) =
         adamantium_types::collections::CollectionOperation::from_id(request.operation)

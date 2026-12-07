@@ -91,6 +91,23 @@ pub(super) fn rewrite(tokens: Vec<PositionedToken>) -> Result<Vec<PositionedToke
             index += 3;
             continue;
         }
+        if tokens[index].0.is_word("rng")
+            && tokens
+                .get(index + 1)
+                .is_some_and(|t| t.0 == Token::Symbol('.'))
+            && let Some((Token::Word(method), _)) = tokens.get(index + 2)
+            && matches!(
+                method.as_str(),
+                "random" | "rng" | "rng_bool" | "choise" | "choice" | "shuffle" | "pick"
+            )
+        {
+            output.push((
+                Token::Word(format!("admod__std__random__{method}")),
+                tokens[index].1,
+            ));
+            index += 3;
+            continue;
+        }
         output.push(tokens[index].clone());
         index += 1;
     }

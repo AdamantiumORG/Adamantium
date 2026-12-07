@@ -2196,6 +2196,7 @@ fn load_modules(
                                 | "std/io"
                                 | "std/collections"
                                 | "std/math"
+                                | "std/random"
                                 | "std/lists"
                                 | "std/stats"
                         ) && !local_packages.contains(module.as_str())

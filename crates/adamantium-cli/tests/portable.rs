@@ -702,3 +702,63 @@ fun main() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn random_namespace_runs_on_both_backends() {
+    let project = Project::new(
+        "random",
+        r#"
+pack std/random;
+use std/random:[choise];
+fun main() {
+    var i=0;
+    while i<200 {
+        var unit=rng.random(); assert(unit>=0.0 and unit<1.0);
+        var n=rng.random(1,100); assert(n>=1 and n<=100);
+        var f=rng.random(1.0,100.0); assert(f>=1.0 and f<=100.0);
+        assert(rng.random(-7,-7)== -7);
+        assert(rng.pick(100,100)); assert(rng.pick(0,100)==false);
+        var b=rng.rng_bool();
+        var item=choise(List["a","b"]); assert(item=="a" or item=="b");
+        var items=rng.shuffle(List[1,2,3]);
+        assert(items[0]+items[1]+items[2]==6);
+        assert(items[0]!=items[1] and items[1]!=items[2] and items[0]!=items[2]);
+        i=i+1;
+    }
+    var e=try { rng.random(2,1); }; assert(e!=None);
+    var e2=try { rng.pick(2,1); }; assert(e2!=None);
+    var e3=try { rng.choise(List[]:List[int]); }; assert(e3!=None);
+    print.newline("ok");
+}"#,
+    );
+    for backend in ["c", "nasm"] {
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .arg("build")
+                .arg(&project.0)
+                .arg(level)
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+        }
+    }
+}

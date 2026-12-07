@@ -295,6 +295,13 @@ impl Generator<'_> {
                 0,
             ));
         }
+        if let Some((op, ty)) = adamantium_types::random::decode(name) {
+            let mut slots = Vec::new();
+            for arg in arguments {
+                slots.push(self.expression(arg)?);
+            }
+            return Ok(self.evaluate(op, ty, arguments.first().map_or(ty, |a| a.ty), &slots, 0));
+        }
         if name == "$input" {
             let prompt = self.expression(&arguments[0])?;
             let output = self.save("(V){0,0}");

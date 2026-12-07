@@ -200,6 +200,11 @@ pub(super) fn validate_workers(
                     .into(),
             ),
             Kind::Call(name, args) => {
+                if adamantium_types::random::decode(name).is_some() {
+                    return Err(
+                        "random functions are currently unavailable in async workers".into(),
+                    );
+                }
                 if name == "$input" {
                     return Err("EASYNC002: console input blocks a worker; read input in main and send the value".into());
                 }

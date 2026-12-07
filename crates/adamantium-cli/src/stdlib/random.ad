@@ -1,0 +1,8 @@
+// Implemented by the runtime; signatures are specialized by the type checker.
+pub fun random() result:f64 { result=0.0; }
+pub fun rng(low:int,high:int) result:int { result=low; }
+pub fun rng_bool() result:bool { result=false; }
+pub fun choise(values:List[int]) result:int { result=0; }
+pub fun choice(values:List[int]) result:int { result=0; }
+pub fun shuffle(values:List[int]) result:List[int] { result=values; }
+pub fun pick(chances:int,total:int) result:bool { result=false; }

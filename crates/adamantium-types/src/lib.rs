@@ -787,3 +787,5 @@ mod tests {
         assert_eq!(Type::from_id(inner_list), Some(Type::List(Type::I32.id())));
     }
 }
+
+pub mod random;

@@ -55,7 +55,13 @@ impl Verifier<'_> {
         if name.starts_with("$async.") || self.packages.contains_key(name) {
             return;
         }
-        let expected = if name == "$input" {
+        let expected = if let Some((op, _)) = adamantium_types::random::decode(name) {
+            Some(match op {
+                1100 | 1102 => 0,
+                1103 | 1104 => 1,
+                _ => 2,
+            })
+        } else if name == "$input" {
             Some(1)
         } else {
             self.calls.get(name).copied()

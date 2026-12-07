@@ -19,7 +19,7 @@
 //! Futures and their results must own `Send + 'static` data. A poll must return
 //! promptly; blocking work blocks a pool worker. See `docs/async-runtime.md`.
 
-#![doc = include_str!("../../../docs/async-runtime.md")]
+#![doc = include_str!("../../../docs/language/async.md")]
 
 mod channel;
 mod executor;

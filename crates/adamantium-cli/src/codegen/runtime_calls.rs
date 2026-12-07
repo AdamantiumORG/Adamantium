@@ -23,6 +23,15 @@ impl Generator {
     }
 
     pub(super) fn call(&mut self, name: &str, arguments: &[Expression]) {
+        if let Some((op, ty)) = adamantium_types::random::decode(name) {
+            let mut slots = Vec::new();
+            for arg in arguments {
+                self.expression(arg);
+                slots.push(self.save());
+            }
+            self.evaluate(op, ty, arguments.first().map_or(ty, |a| a.ty), &slots);
+            return;
+        }
         if name.starts_with("$async.") {
             let mark = self.next_slot;
             let values = self.reserve(arguments.len().max(1));

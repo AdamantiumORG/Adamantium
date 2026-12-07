@@ -2660,6 +2660,7 @@ pub fn parse_modules_with_report(
         ("std/async", include_str!("../stdlib/async.ad")),
         ("std/io", include_str!("../stdlib/io.ad")),
         ("std/math", include_str!("../stdlib/math.ad")),
+        ("std/random", include_str!("../stdlib/random.ad")),
         ("std/lists", include_str!("../stdlib/lists.ad")),
         ("std/stats", include_str!("../stdlib/stats.ad")),
         ("std/collections", include_str!("../stdlib/collections.ad")),
@@ -3271,13 +3272,17 @@ fn validate_call(call: &Call, signatures: &HashMap<String, (usize, usize)>) -> R
         }
         return Ok(());
     }
-    let builtin = (call.name == "input").then_some((0, 1)).or_else(|| {
-        adamantium_types::collections::CollectionOperation::builtin(&call.name)
-            .map(|op| (op.arguments(), op.arguments()))
-    });
-    let (required, total) = signatures
-        .get(&call.name)
-        .or(builtin.as_ref())
+    let random = adamantium_types::random::builtin(&call.name)
+        .map(|(op, n)| if op == 1100 { (0, 2) } else { (n, n) });
+    let builtin = random
+        .or_else(|| (call.name == "input").then_some((0, 1)))
+        .or_else(|| {
+            adamantium_types::collections::CollectionOperation::builtin(&call.name)
+                .map(|op| (op.arguments(), op.arguments()))
+        });
+    let (required, total) = builtin
+        .as_ref()
+        .or_else(|| signatures.get(&call.name))
         .ok_or_else(|| {
             call.position
                 .error(format!("function '{}' is not declared", call.name))

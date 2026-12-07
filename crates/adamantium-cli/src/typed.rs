@@ -427,6 +427,50 @@ impl Checker<'_> {
         })
     }
     fn call_expression(&mut self, call: &syntax::Call) -> Result<Expression, String> {
+        if let Some((mut op, _)) = adamantium_types::random::builtin(&call.name) {
+            if op == 1100 && !call.arguments.is_empty() {
+                if call.arguments.len() != 2 {
+                    return Err("random expects zero or two arguments".into());
+                }
+                op = 1101;
+            }
+            let mut args = Vec::new();
+            for arg in &call.arguments {
+                args.push(self.expression(arg, None)?);
+            }
+            let ty = match op {
+                1100 => Type::F64,
+                1102 => Type::Bool,
+                1101 => {
+                    let ty = promoted(args[0].ty, args[1].ty)?;
+                    if ty.floating() {
+                        args = self.arguments(&call.arguments, &[Type::F64, Type::F64])?;
+                        Type::F64
+                    } else {
+                        args = self.arguments(&call.arguments, &[ty, ty])?;
+                        ty
+                    }
+                }
+                1103 | 1104 => {
+                    let Type::List(inner) = args[0].ty else {
+                        return Err("random: expected a list".into());
+                    };
+                    if op == 1103 {
+                        Type::from_id(inner).ok_or("invalid list element type")?
+                    } else {
+                        args[0].ty
+                    }
+                }
+                _ => {
+                    args = self.arguments(&call.arguments, &[Type::I64, Type::I64])?;
+                    Type::Bool
+                }
+            };
+            return Ok(Expression {
+                ty,
+                kind: Kind::Call(format!("$random.{op}.{}", ty.id()), args),
+            });
+        }
         if call.name.starts_with("$async_") {
             return self.async_expression(call, None);
         }
@@ -544,6 +588,28 @@ impl Checker<'_> {
             Expr::Variable(slot) => self.types[*slot],
             Expr::Annotated(_, ty) => Some(*ty),
             Expr::Cast(_, ty, _) => Some(*ty),
+            Expr::Call(call) if adamantium_types::random::builtin(&call.name).is_some() => {
+                let (op, _) = adamantium_types::random::builtin(&call.name)?;
+                match op {
+                    1100 if call.arguments.is_empty() => Some(Type::F64),
+                    1100 | 1101 => {
+                        let a = call.arguments.first().and_then(|a| self.hint(a));
+                        let b = call.arguments.get(1).and_then(|a| self.hint(a));
+                        if a.is_some_and(Type::floating) || b.is_some_and(Type::floating) {
+                            Some(Type::F64)
+                        } else {
+                            a.or(b)
+                        }
+                    }
+                    1102 | 1105 => Some(Type::Bool),
+                    1103 => match self.hint(call.arguments.first()?)? {
+                        Type::List(inner) => Type::from_id(inner),
+                        _ => None,
+                    },
+                    1104 => self.hint(call.arguments.first()?),
+                    _ => None,
+                }
+            }
             Expr::Call(call) => self
                 .signatures
                 .get(&call.name)
