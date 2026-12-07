@@ -427,3 +427,121 @@ fn custom_top_level_profiles_and_optional_gc() {
         assert!(success(&p.build(&args)).contains("garbage-collector = \"none\""));
     }
 }
+
+#[test]
+fn analysis_policies_resolve_in_existing_profiles_and_validate_every_value() {
+    let p = Project::new();
+    analysis_config(
+        &p,
+        "[dev]\non-memory-leak='abort'\non-unsafe-code='pass'\n[release]\non-memory-leak='warning'\non-unsafe-code='abort'\n[ex_setting]\non-memory-leak='pass'\non-unsafe-code='warning'\n",
+    );
+    for (args, leak, unsafe_code) in [
+        (vec!["--print-config"], "abort", "pass"),
+        (vec!["--release", "--print-config"], "warning", "abort"),
+        (vec!["--ex_setting", "--print-config"], "pass", "warning"),
+    ] {
+        let output = success(&p.build(&args));
+        assert!(output.contains(&format!("on-memory-leak = \"{leak}\"")));
+        assert!(output.contains(&format!("on-unsafe-code = \"{unsafe_code}\"")));
+    }
+    for key in ["on-memory-leak", "on-unsafe-code"] {
+        for value in ["'invalid'", "true", "3", "'ABORT'"] {
+            analysis_config(&p, &format!("[unused_profile]\n{key}={value}\n"));
+            let output = p.build(&["--print-config"]);
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(key));
+        }
+    }
+}
+
+#[test]
+fn allocation_retention_policies_run_before_emission_on_both_backends() {
+    let p = Project::new();
+    fs::write(
+        p.0.join("code/main.ad"),
+        "fun main() { var items = List[1, 2]; items = List[3, 4]; }",
+    )
+    .unwrap();
+    for args in [vec!["--emit", "assembly"], vec!["--emit", "c"]] {
+        for policy in ["abort", "warning", "pass"] {
+            analysis_config(
+                &p,
+                &format!("[dev]\non-memory-leak='{policy}'\non-unsafe-code='abort'\n"),
+            );
+            let output = p.build(&args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.success(), policy != "abort", "{stderr}");
+            assert_eq!(
+                stderr.contains("potential memory leak detected"),
+                policy != "pass",
+                "{stderr}"
+            );
+            if policy == "warning" {
+                assert!(stderr.contains("warning[E0401]"), "{stderr}");
+            }
+            if policy == "abort" {
+                assert!(stderr.contains("error[E0401]"), "{stderr}");
+            }
+        }
+        analysis_config(
+            &p,
+            "[dev]\non-memory-leak='abort'\ngarbage-collector='normal'\n",
+        );
+        let output = p.build(&args);
+        success(&output);
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("E0401"));
+    }
+}
+
+fn analysis_config(project: &Project, body: &str) {
+    fs::write(
+        project.0.join("settings.toml"),
+        format!(
+            "[heading]\nname='ConfigTest'\nversion='1.0.0'\ndescription=''\nauthors=[]\n{body}"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn configured_profiles_apply_analysis_before_emission_and_preserve_checked_offsets() {
+    let p = Project::new();
+    fs::write(
+        p.0.join("code/main.ad"),
+        "fun main() { var items=List[1]; items=List[2]; }",
+    )
+    .unwrap();
+    analysis_config(
+        &p,
+        "[dev]\non-memory-leak='abort'\non-unsafe-code='pass'\n[release]\non-memory-leak='warning'\non-unsafe-code='abort'\n[ex_setting]\ninherits='release'\non-memory-leak='pass'\non-unsafe-code='warning'\n",
+    );
+    for (profile, succeeds, diagnostic) in [
+        (None, false, true),
+        (Some("--release"), true, true),
+        (Some("--ex_setting"), true, false),
+    ] {
+        let mut args = vec!["--emit", "c"];
+        args.extend(profile);
+        let output = p.build(&args);
+        assert_eq!(
+            output.status.success(),
+            succeeds,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).contains("E0401"),
+            diagnostic
+        );
+    }
+    fs::write(p.0.join("code/main.ad"), "fun main() { var x=1; var alias=x.as_variable; var address=x.offset; print.newline(address.by_offset); }").unwrap();
+    for mode in ["abort", "warning", "pass"] {
+        analysis_config(
+            &p,
+            &format!("[dev]\non-memory-leak='abort'\non-unsafe-code='{mode}'\n"),
+        );
+        let output = p.build(&["--emit", "c"]);
+        success(&output);
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("unsafe code"));
+    }
+}

@@ -45,7 +45,7 @@ pub fn build(root: &Path, config: &Config) -> Result<PathBuf, String> {
     let result = if config.target_explicit {
         native_target::build(root, config)
     } else {
-        let (root, name, program) = analyze(root)?;
+        let (root, name, program) = analyze_configured(root, Some(config))?;
         emit_configured(
             &root,
             &name,

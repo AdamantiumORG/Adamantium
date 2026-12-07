@@ -140,3 +140,73 @@ The explicit target path uses Clang by default. Set `ADAMANTIUM_CC` to select a 
 `incremental = true` can reuse a NASM object under `target/`. Setting either `NASMENV` or `ADAMANTIUM_NASM` disables the cache. A hit requires matching generated assembly, resolved configuration, assembler invocation, compiler and assembler binaries, environment, and cached object contents. Every build still runs the frontend and regenerates backend source. Executable builds always link. C objects and frontend IR are uncached.
 
 The `build` command, native builds from `run` and the bare-path command, and `clean` share `.adamantium-build-lock` at the project root. If an interruption leaves the lock behind, remove it only after confirming the interrupted command has stopped.
+
+## Static memory and unsafe-code policies
+
+Every built-in or custom profile accepts independent `on-memory-leak` and
+`on-unsafe-code` settings. Both default to `"pass"` to preserve existing builds:
+
+```toml
+[dev]
+on-memory-leak = "abort"
+on-unsafe-code = "abort"
+
+[release]
+on-memory-leak = "abort"
+on-unsafe-code = "abort"
+
+[example_setting]
+on-memory-leak = "warning"
+on-unsafe-code = "pass"
+```
+
+`"abort"` emits errors and stops before optimization or artifact generation;
+`"warning"` emits warnings and continues; `"pass"` skips that analysis completely.
+Unknown strings and non-string values are configuration errors, even in an
+unselected profile. Normal inheritance and profile selection apply.
+
+The current language exposes no manual allocator, deallocator, raw pointers,
+unsafe blocks or unchecked source operations. Its checked aliases and typed
+local offsets are not unsafe code. Consequently the unsafe policy currently
+produces no diagnostics in any mode; runtime Rust `unsafe` functions are outside
+its scope. Existing mandatory language checks remain mandatory in every mode.
+
+The memory analyzer operates on resolved, type-checked source storage slots
+before optimization, preserving module and byte locations. It reports `E0401`,
+“potential memory leak detected”, for nonempty scalar List literal storage
+potentially abandoned by an overwrite or a function return when
+`garbage-collector = "none"`. It joins branch states and visits loop bodies,
+including nested scopes, `break`, `continue` and early returns. Known literal
+false `if`/`while`, true `until` and empty integer ranges are excluded. It reports
+at most once per allocation site. Lists retained until `main` returns are
+excluded because the native entry wrapper immediately shuts down the runtime.
+Assignment diagnostics identify the original
+allocation and the replacing expression; return diagnostics identify the
+allocation site. It emits no suggestions, edits or fixes.
+
+This detects process-lifetime retention: runtime registration keeps abandoned
+storage until shutdown when collection is disabled. `remove` is name
+invalidation and lifecycle dispatch, not a deallocator. It cannot provide
+conditional manual cleanup. With `garbage-collector = "normal"`, the existing
+collector manages these allocations, so the memory pass returns immediately
+without traversing source or reporting them.
+
+Coverage is intentionally conservative. Named function results and slots used
+by possible escapes (calls, offsets, copies, aggregate writes and other complex
+expressions) are excluded for the entire function. Returned Lists and possible
+retention by callees therefore do not produce diagnostics. Scalars, static
+string literals, empty Lists and async worker storage are not candidates.
+Classes, nested Lists, optional boxing, dynamically produced strings,
+collections, allocation-producing calls, temporary expressions and `try`
+expressions are not tracked. There is no interprocedural lifetime inference,
+loop fixed point, match-exhaustiveness inference, correlation of arbitrary
+predicates or runtime-error-path analysis. Unknown branch/loop conditions are treated as potentially executable;
+logically impossible paths that require evaluating those conditions can still
+produce potential-leak diagnostics. No claim of complete detection or memory
+safety is made.
+
+Enabled analysis uses one escape scan and one state traversal per ordinary
+function, reusing the existing exhaustive expression visitor. Branches copy and
+join only tracked allocation-site states; loop bodies are visited once and
+newly surviving allocations are checked at the backedge without unrolling. Neither policy changes the collector, language semantics, source
+files or existing profile resolver.

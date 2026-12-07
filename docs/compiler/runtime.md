@@ -42,8 +42,10 @@ The collector is nonmoving, follows aggregate and optional payloads, and
 recognizes interior object/string pointers. Collection is amortized over new
 allocations rather than tracing at every statement.
 
-This is an existing synchronous tracing collector, not an optional or background
-collector. Synchronous generated code accesses this heap on the main thread. Async worker
+This is an existing synchronous tracing collector. Build profiles select
+`garbage-collector = "normal"` to enable safepoints; the default `"none"`
+retains registered backing storage until process exit. Synchronous generated
+code accesses this heap on the main thread. Async worker
 futures use independently owned Rust values and never access it. Collection's
 unsafe API requires every live native alias to be reachable from registered roots
 and no concurrent access to this heap from other threads. These requirements matter for
@@ -52,8 +54,9 @@ arbitrary callers of its unsafe APIs.
 
 `remove` invalidates a source binding and runs its language lifecycle hook. It
 does not directly free the underlying allocation; other live roots may retain
-it. Scalar operations allocate no managed storage. No manual `free`, allocator
-selection interface or compiler switch disabling collection is exposed.
+it. Scalar operations allocate no managed storage. No manual `free` or allocator
+selection interface is exposed. See [build configuration](build-configuration.md)
+for collector selection and static allocation-retention diagnostics.
 
 ## Error state
 

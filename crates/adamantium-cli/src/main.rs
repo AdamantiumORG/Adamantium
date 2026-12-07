@@ -3,6 +3,7 @@ mod codegen;
 mod configured_build;
 mod diagnostics;
 mod formatter;
+mod memory_analysis;
 mod native_target;
 mod optimizer;
 mod packages;
@@ -1910,8 +1911,15 @@ fn download_package_file(
 }
 
 fn analyze(root: &Path) -> Result<(PathBuf, String, typed::Program), String> {
+    analyze_configured(root, None)
+}
+
+fn analyze_configured(
+    root: &Path,
+    config: Option<&build_config::Config>,
+) -> Result<(PathBuf, String, typed::Program), String> {
     let (root, name, sources, bindings, professional) = project_sources(root)?;
-    let statements = analyze_sources(&root, &sources, bindings, professional)?;
+    let statements = analyze_sources_configured(&root, &sources, bindings, professional, config)?;
     Ok((root, name, statements))
 }
 
@@ -2004,6 +2012,16 @@ fn analyze_sources(
     bindings: Vec<packages::Binding>,
     professional: bool,
 ) -> Result<typed::Program, String> {
+    analyze_sources_configured(root, sources, bindings, professional, None)
+}
+
+fn analyze_sources_configured(
+    root: &Path,
+    sources: &[(String, String)],
+    bindings: Vec<packages::Binding>,
+    professional: bool,
+    config: Option<&build_config::Config>,
+) -> Result<typed::Program, String> {
     let source_path = root.join("code/main.ad");
     let mut frontend_errors = Vec::new();
     for (module, source) in sources {
@@ -2060,6 +2078,27 @@ fn analyze_sources(
             .map_or("", |(_, source)| source.as_str());
         diagnostics::render_diagnostic(&located.diagnostic, &path, source)
     })?;
+    if let Some(config) = config {
+        let reports = memory_analysis::analyze(&parsed, config);
+        let mut errors = Vec::new();
+        for (position, diagnostic) in reports {
+            let (module, source) = &sources[position.module()];
+            let path = if module.is_empty() {
+                source_path.clone()
+            } else {
+                root.join("code").join(module).with_extension("ad")
+            };
+            let rendered = diagnostics::render_diagnostic(&diagnostic, &path, source);
+            if diagnostic.severity == adamantium_diagnostics::Severity::Error {
+                errors.push(rendered);
+            } else {
+                eprintln!("{}", diagnostics::warning_text(&rendered));
+            }
+        }
+        if !errors.is_empty() {
+            return Err(diagnostics::multiple_errors(errors));
+        }
+    }
     statements.package_functions = bindings
         .into_iter()
         .map(|binding| (binding.canonical, binding.function))

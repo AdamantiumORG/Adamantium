@@ -5,6 +5,8 @@ use std::{collections::BTreeMap, ffi::OsString, fs, path::Path};
 
 const DEFAULTS: &str = r#"
 garbage-collector = "none"
+on-memory-leak = "pass"
+on-unsafe-code = "pass"
 opt-level = "1"
 lto = "off"
 codegen-units = 1
@@ -78,6 +80,8 @@ nx = true
 "#;
 const PROFILE_KEYS: &[&str] = &[
     "garbage-collector",
+    "on-memory-leak",
+    "on-unsafe-code",
     "inherits",
     "opt-level",
     "lto",
@@ -638,6 +642,11 @@ fn validate_values(values: &toml::Table) -> Result<(), String> {
                 return Err(format!(
                     "configuration: individual '{key}' selection is unsupported; select opt-level instead (passes are coupled)"
                 ));
+            }
+            "on-memory-leak" | "on-unsafe-code" => {
+                if ![Some("abort"), Some("warning"), Some("pass")].contains(&value.as_str()) {
+                    return Err(invalid());
+                }
             }
             "garbage-collector" => {
                 if ![Some("none"), Some("normal")].contains(&value.as_str()) {

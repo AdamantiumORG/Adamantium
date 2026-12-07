@@ -3,7 +3,7 @@ use adamantium_codegen::target::OperatingSystem;
 
 pub fn build(root: &Path, config: &build_config::Config) -> Result<PathBuf, String> {
     let level = config.level();
-    let (root, name, program) = analyze(root)?;
+    let (root, name, program) = analyze_configured(root, Some(config))?;
     let target = config.target;
     let directory = root.join("target").join(target.triple());
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
