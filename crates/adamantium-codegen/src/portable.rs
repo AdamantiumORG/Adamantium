@@ -95,6 +95,7 @@ pub fn emit_with_packages(
         assets,
         text: String::new(),
         strings: Vec::new(),
+        async_image: None,
         next: 0,
         max_slot: 0,
         next_symbol: 0,
@@ -160,6 +161,7 @@ struct Generator<'a> {
     assets: &'a HashMap<String, Vec<u8>>,
     text: String,
     strings: Vec<Vec<u8>>,
+    async_image: Option<String>,
     next: usize,
     max_slot: usize,
     next_symbol: usize,
@@ -257,6 +259,42 @@ impl Generator<'_> {
         arguments: &[Expression],
         receiver: Option<usize>,
     ) -> Result<usize, String> {
+        if name.starts_with("$async.") {
+            let mut slots = Vec::new();
+            for argument in arguments {
+                slots.push(self.expression(argument)?);
+            }
+            let id = self.symbol();
+            let values = slots
+                .iter()
+                .map(|slot| format!("s[{slot}]"))
+                .collect::<Vec<_>>()
+                .join(",");
+            self.line(format!(
+                "V async_args{id}[{}] = {{{}}};",
+                slots.len().max(1),
+                if values.is_empty() { "{0}" } else { &values }
+            ));
+            let array = self.save(format!("(V){{(uintptr_t)async_args{id},{}}}", slots.len()));
+            let image = if let Some(image) = &self.async_image {
+                image.clone()
+            } else {
+                let bytes = self.program.async_image();
+                let image = self.string(&bytes);
+                self.async_image = Some(image.clone());
+                image
+            };
+            let program = self.save(image);
+            let operation = self.string(name.as_bytes());
+            let operation = self.save(operation);
+            return Ok(self.evaluate(
+                1000,
+                Type::None,
+                Type::None,
+                &[program, operation, array],
+                0,
+            ));
+        }
         if name == "$input" {
             let prompt = self.expression(&arguments[0])?;
             let output = self.save("(V){0,0}");

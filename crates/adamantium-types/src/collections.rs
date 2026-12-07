@@ -1,7 +1,7 @@
 //! Shared compiler/runtime contracts for the bundled hash collections.
 use crate::Type;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[repr(u32)]
 pub enum CollectionOperation {
     Initialize = 100,

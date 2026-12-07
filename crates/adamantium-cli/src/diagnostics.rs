@@ -114,7 +114,10 @@ fn classify(error: &str) -> (&'static str, &'static str) {
     let lower = error.to_ascii_lowercase();
     if lower.contains("internal compiler error") {
         ("E900", "compiler invariant")
-    } else if lower.contains("project.toml") || lower.contains("requirement.toml") {
+    } else if lower.contains("settings.toml")
+        || lower.contains("project.toml")
+        || lower.contains("requirement.toml")
+    {
         ("E400", "project configuration")
     } else if lower.contains("nasm") || lower.contains("linker") || lower.contains("build tools") {
         ("E500", "native toolchain")

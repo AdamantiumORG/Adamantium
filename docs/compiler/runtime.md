@@ -43,9 +43,10 @@ recognizes interior object/string pointers. Collection is amortized over new
 allocations rather than tracing at every statement.
 
 This is an existing synchronous tracing collector, not an optional or background
-collector. Generated programs currently execute on one thread. Collection's
-unsafe API requires every live alias to be reachable from the registered roots
-and no concurrent heap access from other threads. These requirements matter for
+collector. Synchronous generated code accesses this heap on the main thread. Async worker
+futures use independently owned Rust values and never access it. Collection's
+unsafe API requires every live native alias to be reachable from registered roots
+and no concurrent access to this heap from other threads. These requirements matter for
 embedding and FFI; the implementation does not prove complete memory safety for
 arbitrary callers of its unsafe APIs.
 
@@ -91,3 +92,24 @@ the requested code immediately. In both cases the operating system reclaims
 remaining storage. No Adamantium destructor may depend on a runtime heap
 sweep; source-level `__remove__` hooks run according to compiler lifecycle
 rules before this boundary.
+
+## Async language runtime
+
+`std/async` calls use operation 1000 of the existing Request ABI. Both native
+backends embed an immutable serialized typed-IR image. The runtime decodes each
+static image once and executes async bodies with resumable Rust futures on the
+standard-library worker pool. Scalar operations retain the existing checked
+numeric implementation. Managed native arguments are copied synchronously into
+owned worker values before scheduling, and responses are copied back only on
+the native caller thread.
+
+Opaque Task/Actor/Channel owners are registered in managed storage and traced
+through native frames and aggregate roots. Their payloads contain no native
+managed pointers. Reclamation releases owners outside the heap lock. Immutable
+strings and explicit handles can share worker-owned representations; mutable
+object and List graphs are copied at communication boundaries.
+
+Async metadata and source-level types are checked in the production frontend.
+Transitive worker-call validation rejects offsets, actor-state access and
+unsupported host operations. See [the language API, runnable examples and
+implementation limits](../async-runtime.md).

@@ -60,7 +60,7 @@ pub fn infer_literal(text: &str) -> PrimitiveType {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Type {
     I8,
     I16,
@@ -81,6 +81,9 @@ pub enum Type {
     Optional(u32),
     List(u32),
     Offset(u32),
+    Task(u32),
+    Actor(u32),
+    Channel(u32),
 }
 
 impl Type {
@@ -117,6 +120,8 @@ impl Type {
             3 if Self::from_id(payload).is_some() => return Some(Self::Optional(payload)),
             4 if Self::from_id(payload).is_some() => return Some(Self::List(payload)),
             5 if Self::from_id(payload).is_some() => return Some(Self::Offset(payload)),
+            6 => return Self::from_id(payload).map(|_| Self::Task(payload)),
+            7 => return Some(Self::Actor(payload)),
             0 => (),
             _ => return None,
         }
@@ -136,6 +141,11 @@ impl Type {
             12 => Self::String,
             13 => Self::Bool,
             14 => Self::None,
+            payload if payload & 15 == 15 => {
+                let inner = payload >> 4;
+                Self::from_id(inner)?;
+                Self::Channel(inner)
+            }
             _ => return None,
         })
     }
@@ -160,6 +170,9 @@ impl Type {
             Self::Optional(id) => (id << 3) | 3,
             Self::List(id) => (id << 3) | 4,
             Self::Offset(id) => (id << 3) | 5,
+            Self::Task(id) => (id << 3) | 6,
+            Self::Actor(id) => (id << 3) | 7,
+            Self::Channel(id) => (id << 7) | 120,
         }
     }
     pub fn integer(self) -> bool {
@@ -232,11 +245,14 @@ impl std::fmt::Display for Type {
             Self::Optional(_) => "optional",
             Self::List(_) => "List",
             Self::Offset(_) => "offset",
+            Self::Task(_) => "Task",
+            Self::Actor(_) => "Actor",
+            Self::Channel(_) => "Channel",
         })
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(C)]
 pub struct Value {
     pub lo: u64,
@@ -411,8 +427,9 @@ pub fn operation(op: u32, ty: Type, a: Value, b: Value, c: Value) -> Result<Valu
 /// Collects unreferenced runtime allocations.
 ///
 /// # Safety
-/// All live Value aliases must be reachable from roots, and all other threads
-/// must be stopped while collection runs.
+/// All live native Value aliases must be reachable from roots. Other threads
+/// must not access these managed allocations while collection runs. Threads
+/// holding independently owned async values do not access this heap.
 pub unsafe fn collect_optional_storage(roots: &[Value]) {
     let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
     let mut reachable = std::collections::HashSet::new();
@@ -447,15 +464,29 @@ pub unsafe fn collect_optional_storage(roots: &[Value]) {
     storage
         .objects
         .retain(|pointer, _| reachable.contains(pointer));
+    let dead_keys = storage
+        .resources
+        .keys()
+        .filter(|pointer| !reachable.contains(pointer))
+        .copied()
+        .collect::<Vec<_>>();
+    let dead_resources = dead_keys
+        .into_iter()
+        .filter_map(|pointer| storage.resources.remove(&pointer))
+        .collect::<Vec<_>>();
     storage.allocations = 0;
+    drop(storage);
+    drop(dead_resources);
 }
 
 /// Amortizes tracing over new allocations instead of scanning on every statement.
 pub fn optional_collection_due() -> bool {
     let storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
-    let live_before_allocations =
-        (storage.values.len() + storage.objects.len() + storage.strings.len())
-            .saturating_sub(storage.allocations);
+    let live_before_allocations = (storage.values.len()
+        + storage.objects.len()
+        + storage.strings.len()
+        + storage.resources.len())
+    .saturating_sub(storage.allocations);
     storage.allocations >= 256.max(live_before_allocations)
 }
 
@@ -474,6 +505,7 @@ pub unsafe fn clear_optional_storage() {
 #[derive(Default)]
 struct OptionalStorage {
     allocations: usize,
+    resources: HashMap<u64, std::sync::Arc<dyn std::any::Any + Send + Sync>>,
     values: HashMap<u64, OwnedAllocation<Value>>,
     strings: std::collections::BTreeMap<u64, OwnedAllocation<[u8]>>,
     objects: std::collections::BTreeMap<u64, OwnedAllocation<[Value]>>,
@@ -507,6 +539,30 @@ impl<T: ?Sized> Drop for OwnedAllocation<T> {
 
 static OPTIONAL_STORAGE: std::sync::LazyLock<std::sync::Mutex<OptionalStorage>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(OptionalStorage::default()));
+
+/// Register an opaque host resource. It must not contain generated heap pointers.
+pub fn managed_resource<T: std::any::Any + Send + Sync>(resource: T) -> Value {
+    let resource = std::sync::Arc::new((0u8, resource));
+    let pointer = std::sync::Arc::as_ptr(&resource) as u64;
+    let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+    storage.resources.insert(pointer, resource);
+    storage.allocations += 1;
+    Value { lo: pointer, hi: 0 }
+}
+/// Clone a typed opaque resource while its native root is live.
+pub fn resource<T: std::any::Any + Clone>(value: Value) -> Option<T> {
+    let resource = OPTIONAL_STORAGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .resources
+        .get(&value.lo)?
+        .clone();
+    // User Clone implementations may allocate managed storage. Never invoke
+    // them while holding the collector lock.
+    resource
+        .downcast_ref::<(u8, T)>()
+        .map(|(_, value)| value.clone())
+}
 
 fn boxed_optional(value: Value) -> Value {
     let payload = OwnedAllocation::new(Box::new(value));
@@ -677,6 +733,9 @@ fn display_into(value: Value, ty: Type, output: &mut String) -> Result<(), Strin
             }
         }
         Type::Offset(_) => output.push_str("<offset>"),
+        Type::Task(_) => output.push_str("<task>"),
+        Type::Actor(_) => output.push_str("<actor>"),
+        Type::Channel(_) => output.push_str("<channel>"),
         _ => unreachable!("integer values are handled before the type match"),
     }
     Ok(())

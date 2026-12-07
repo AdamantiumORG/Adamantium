@@ -52,7 +52,7 @@ impl Verifier<'_> {
         }
     }
     fn call(&mut self, name: &str, arguments: usize) {
-        if self.packages.contains_key(name) {
+        if name.starts_with("$async.") || self.packages.contains_key(name) {
             return;
         }
         let expected = if name == "$input" {

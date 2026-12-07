@@ -22,6 +22,7 @@ use crate::{
 
 pub(super) struct Generator {
     pub(super) optimize: bool,
+    pub(super) async_image: Vec<u8>,
     pub(super) text: String,
     pub(super) data: Vec<Vec<u8>>,
     pub(super) next_slot: usize,

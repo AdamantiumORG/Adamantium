@@ -8,6 +8,7 @@ cargo run -p adamantium-cli -- run examples/hello_world
 
 | Example | Demonstrates |
 | --- | --- |
+| [asynchronous](asynchronous/code/main.ad) | Cooperative tasks, isolated actors, channels, cancellation-ready scheduling |
 | [hello_world](hello_world/code/main.ad) | Minimal native program |
 | [console_input](console_input/code/main.ad) | Console line input and standard I/O |
 | [fibonacci](fibonacci/code/main.ad) | Functions, recursion, and loops |

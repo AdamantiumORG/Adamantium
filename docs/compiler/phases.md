@@ -24,7 +24,7 @@ Diagnostics may stop the pipeline after any validating phase. A later phase must
 
 ## Project loading
 
-Input: a project directory containing `project.toml`, `requirement.toml`, `code/main.ad`, reachable packed modules, the lockfile, and installed package metadata.
+Input: a project directory containing `settings.toml`, `requirement.toml`, `code/main.ad`, reachable packed modules, the lockfile, and installed package metadata.
 
 Output: the canonical project root, validated project name, ordered `(module_name, source_text)` pairs, and package function bindings.
 

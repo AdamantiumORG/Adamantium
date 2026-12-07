@@ -8,6 +8,7 @@ license-file = "../../LICENSE.md"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+adamantium-ir = { path = "../adamantium-ir" }
 adamantium-stdlib = { path = "../adamantium-stdlib" }
 adamantium-types = { path = "../adamantium-types" }
 adamantium-wasm = { path = "../adamantium-wasm" }

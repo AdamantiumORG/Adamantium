@@ -7,6 +7,9 @@ use std::{
 fn main() {
     println!("cargo:rerun-if-changed=../adamantium-runtime/src");
     println!("cargo:rerun-if-changed=../adamantium-types/src");
+    println!("cargo:rerun-if-changed=../adamantium-ir/src");
+    println!("cargo:rerun-if-changed=../adamantium-ir/Cargo.toml");
+    println!("cargo:rerun-if-changed=../adamantium-types/Cargo.toml");
     println!("cargo:rerun-if-changed=../adamantium-stdlib/src");
     println!("cargo:rerun-if-changed=../adamantium-stdlib/Cargo.toml");
     println!("cargo:rerun-if-changed=../adamantium-runtime/Cargo.toml");

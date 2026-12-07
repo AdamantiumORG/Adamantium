@@ -11,7 +11,7 @@ cargo run -p adamantium-cli -- check example-project
 
 ## Follow a source file through the compiler
 
-1. `adamantium-project` loads `project.toml`, requirements, and `code/main.ad`.
+1. `adamantium-project` loads `settings.toml`, requirements, and `code/main.ad`.
 2. `adamantium-lexer` scans UTF-8 into token kinds and byte spans.
 3. `adamantium-parser` builds semantic AST nodes and recovers at statement and
    block boundaries after syntax errors.

@@ -241,7 +241,7 @@ fn rejects_invalid_types_cpu_features_and_conflicting_flags() {
         p.config(text);
         assert!(!p.build(&["--print-config"]).status.success(), "{text}");
     }
-    p.config("[build]\nbackend='c'\n[profile.default]\npeephole=true");
+    p.config("[build]\nbackend='c'\n[profile.dev]\npeephole=true");
     assert!(!p.build(&["--print-config"]).status.success());
     let foreign = if cfg!(target_arch = "aarch64") {
         "x86_64-unknown-linux-gnu"
@@ -339,4 +339,91 @@ fn inlining_switch_changes_real_generated_assembly() {
             .count(),
         1
     );
+}
+
+#[test]
+fn settings_heading_profiles_and_gc_control_generated_code() {
+    let p = Project::new();
+    fs::remove_file(p.0.join("project.toml")).unwrap();
+    fs::write(p.0.join("settings.toml"), "[heading]\nname='SettingsTest'\nversion='1.0.0'\ndescription=''\nauthors=[]\n[dev]\ngarbage-collector='none'\n[release]\ngarbage-collector='normal'\n").unwrap();
+    let dev = success(&p.build(&["--print-config"]));
+    assert!(dev.contains("profile = \"dev\""));
+    assert!(dev.contains("garbage-collector = \"none\""));
+    let release = success(&p.build(&["--release", "--print-config"]));
+    assert!(release.contains("profile = \"release\""));
+    assert!(release.contains("garbage-collector = \"normal\""));
+    success(&p.build(&["--emit", "c"]));
+    let directory = p.0.join("target");
+    fn generated_c(directory: &std::path::Path) -> PathBuf {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                return generated_c(&path);
+            }
+            if path.extension().is_some_and(|ext| ext == "c") {
+                return path;
+            }
+        }
+        panic!("missing generated C");
+    }
+    let source = generated_c(&directory);
+    assert!(
+        !fs::read_to_string(&source)
+            .unwrap()
+            .contains(" ad_gc_collect();")
+    );
+    success(&p.build(&["--release", "--emit", "c"]));
+    assert!(
+        fs::read_to_string(source)
+            .unwrap()
+            .contains(" ad_gc_collect();")
+    );
+}
+
+#[test]
+fn garbage_collector_requires_a_known_string_mode() {
+    let p = Project::new();
+    let defaults = success(&p.build(&["--print-config"]));
+    assert!(defaults.contains("garbage-collector = \"none\""));
+    for value in ["true", "false", "42", "'unknown'"] {
+        p.config(&format!("[profile.dev]\ngarbage-collector={value}\n"));
+        let output = p.build(&["--print-config"]);
+        assert!(!output.status.success(), "accepted {value}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("garbage-collector"));
+    }
+}
+
+#[test]
+fn custom_top_level_profiles_and_optional_gc() {
+    let p = Project::new();
+    let heading = "[heading]\nname='Custom'\nversion='1.0.0'\ndescription=''\nauthors=[]\n";
+    fs::write(p.0.join("settings.toml"), format!("{heading}\n[example_build_setting]\nopt-level=2\n\n[collected]\ninherits='example_build_setting'\ngarbage-collector='normal'\n")).unwrap();
+    for args in [
+        vec!["--print-config"],
+        vec!["--example_build_setting", "--print-config"],
+        vec!["--profile", "example_build_setting", "--print-config"],
+    ] {
+        let output = success(&p.build(&args));
+        assert!(output.contains("garbage-collector = \"none\""));
+        if args.len() > 1 {
+            assert!(output.contains("opt-level = \"2\""));
+        }
+    }
+    let collected = success(&p.build(&["--collected", "--print-config"]));
+    assert!(collected.contains("garbage-collector = \"normal\""));
+    assert!(collected.contains("opt-level = \"2\""));
+    assert!(
+        !p.build(&["--missing_profile", "--print-config"])
+            .status
+            .success()
+    );
+    assert!(
+        !p.build(&["--release", "--example_build_setting", "--print-config"])
+            .status
+            .success()
+    );
+    fs::write(p.0.join("settings.toml"), heading).unwrap();
+    for args in [vec!["--print-config"], vec!["--release", "--print-config"]] {
+        assert!(success(&p.build(&args)).contains("garbage-collector = \"none\""));
+    }
 }

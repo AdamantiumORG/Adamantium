@@ -7,3 +7,5 @@ license-file = "../../LICENSE.md"
 [dependencies]
 adamantium-types = { path = "../adamantium-types" }
 adamantium-lexer = { path = "../adamantium-lexer" }
+serde.workspace = true
+serde_json.workspace = true

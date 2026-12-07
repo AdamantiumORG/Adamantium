@@ -1,4 +1,9 @@
+[heading]
 name="StandardModules"
 version="0.1.0"
 description="Bundled mathematics, generic List algorithms, and statistics"
 authors=["Adamantium contributors"]
+
+[dev]
+
+[release]

@@ -23,6 +23,52 @@ impl Generator {
     }
 
     pub(super) fn call(&mut self, name: &str, arguments: &[Expression]) {
+        if name.starts_with("$async.") {
+            let mark = self.next_slot;
+            let values = self.reserve(arguments.len().max(1));
+            // reserve() grows towards lower addresses; publish a forward array.
+            for (index, argument) in arguments.iter().enumerate() {
+                self.expression(argument);
+                let slot = values - index;
+                self.emit(format!(
+                    "    mov {}, rax\n    mov {}, rdx",
+                    memory(slot, 0),
+                    memory(slot, 8)
+                ));
+            }
+            let base = values;
+            self.emit(format!(
+                "    lea rax, {}\n    mov edx, {}",
+                memory(base, 0),
+                arguments.len()
+            ));
+            let args = self.save();
+            let image = self
+                .data
+                .iter()
+                .position(|data| *data == self.async_image)
+                .unwrap_or_else(|| {
+                    let index = self.data.len();
+                    self.data.push(self.async_image.clone());
+                    index
+                });
+            self.emit(format!(
+                "    lea rax, [rel ad_string_{image}]\n    mov rdx, {}",
+                self.async_image.len()
+            ));
+            let program = self.save();
+            let symbol = self.data.len();
+            self.data.push(name.as_bytes().to_vec());
+            self.emit(format!(
+                "    lea rax, [rel ad_string_{symbol}]\n    mov rdx, {}",
+                name.len()
+            ));
+            let operation = self.save();
+            self.evaluate(1000, Type::None, Type::None, &[program, operation, args]);
+            self.next_slot = mark;
+            return;
+        }
+
         if name == "$input" {
             self.expression(&arguments[0]);
             let prompt = self.save();

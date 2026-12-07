@@ -1,3 +1,5 @@
+#[path = "async_check.rs"]
+mod async_check;
 use adamantium_types::collections::{
     CollectionOperation, collection_types, hashable, supported_value,
 };
@@ -94,6 +96,18 @@ fn type_diagnostic(source: &str, error: &str) -> adamantium_diagnostics::Diagnos
         message,
         span,
     );
+    if let Some((code, detail)) = message.split_once(": ")
+        && matches!(code, "EASYNC001" | "EASYNC002")
+    {
+        diagnostic.code = if code == "EASYNC001" {
+            "EASYNC001"
+        } else {
+            "EASYNC002"
+        };
+        diagnostic.message = detail.to_owned();
+        diagnostic =
+            diagnostic.with_help("pass owned values or use actor listeners and channels instead");
+    }
     if message.contains("cannot assign or convert") {
         diagnostic = diagnostic
             .with_help("use a compatible value or an explicit supported `.as(Type)` conversion");
@@ -172,15 +186,16 @@ impl From<LogicalOperator> for adamantium_ir::typed::LogicalOperator {
     }
 }
 struct Signature {
+    asynchronous: bool,
     parameters: Vec<Type>,
     result: Type,
 }
-struct Checker<'a> {
+pub(crate) struct Checker<'a> {
     mismatch: &'a std::cell::Cell<Option<(Type, Type)>>,
     location: &'a std::cell::Cell<Option<TypeErrorLocation>>,
-    types: Vec<Option<Type>>,
+    pub(crate) types: Vec<Option<Type>>,
     signatures: &'a HashMap<String, Signature>,
-    classes: &'a [ClassDefinition],
+    pub(crate) classes: &'a [ClassDefinition],
     enum_variants: &'a [Vec<String>],
     owner: Option<u32>,
     offset_origins: HashMap<usize, usize>,
@@ -208,6 +223,7 @@ fn check_with_mismatch(
             (
                 f.name.clone(),
                 Signature {
+                    asynchronous: f.async_kind == syntax::AsyncKind::Function,
                     parameters: f.types[..f.parameters].iter().map(|t| t.unwrap()).collect(),
                     result: f
                         .result
@@ -272,6 +288,7 @@ fn check_with_mismatch(
                 .collect(),
         });
     }
+    async_check::validate_workers(program, &functions, location)?;
     Ok(Program {
         functions,
         class_sizes: program
@@ -410,6 +427,9 @@ impl Checker<'_> {
         })
     }
     fn call_expression(&mut self, call: &syntax::Call) -> Result<Expression, String> {
+        if call.name.starts_with("$async_") {
+            return self.async_expression(call, None);
+        }
         if let Some(op) = CollectionOperation::builtin(&call.name) {
             let receiver = self.expression(&call.arguments[0], None)?;
             let Type::Class(id) = receiver.ty else {
@@ -464,11 +484,37 @@ impl Checker<'_> {
         }
         let signature = self.signatures.get(&call.name).ok_or("unknown function")?;
         let parameters = signature.parameters.clone();
-        let ty = signature.result;
+        let result = signature.result;
+        let asynchronous = signature.asynchronous;
+        let ty = if asynchronous {
+            if result.id() > u32::MAX >> 3 {
+                return Err(call
+                    .position
+                    .error("async result type nesting exceeds supported depth"));
+            }
+            Type::Task(result.id())
+        } else {
+            result
+        };
         let arguments = self.arguments(&call.arguments, &parameters)?;
+        if asynchronous {
+            self.ensure_transferable(result)
+                .map_err(|error| call.position.error(error))?;
+            for parameter in &parameters {
+                self.ensure_transferable(*parameter)
+                    .map_err(|error| call.position.error(error))?;
+            }
+        }
         Ok(Expression {
             ty,
-            kind: Kind::Call(call.name.clone(), arguments),
+            kind: Kind::Call(
+                if asynchronous {
+                    format!("$async.create.{}", call.name)
+                } else {
+                    call.name.clone()
+                },
+                arguments,
+            ),
         })
     }
     fn arguments(
@@ -501,7 +547,13 @@ impl Checker<'_> {
             Expr::Call(call) => self
                 .signatures
                 .get(&call.name)
-                .map(|s| s.result)
+                .map(|s| {
+                    if s.asynchronous {
+                        Type::Task(s.result.id())
+                    } else {
+                        s.result
+                    }
+                })
                 .or_else(|| (call.name == "input").then_some(Type::String)),
             Expr::Decimal(_) => Some(Type::F64),
             Expr::String(_) => Some(Type::String),
@@ -572,7 +624,11 @@ impl Checker<'_> {
             kind: Kind::Convert(Box::new(expr)),
         })
     }
-    fn expression(&mut self, expr: &Expr, expected: Option<Type>) -> Result<Expression, String> {
+    pub(crate) fn expression(
+        &mut self,
+        expr: &Expr,
+        expected: Option<Type>,
+    ) -> Result<Expression, String> {
         if let Expr::Spanned(value, position) = expr {
             return self.expression(value, expected).inspect_err(|_| {
                 if self.location.get().is_none() {
@@ -751,9 +807,15 @@ impl Checker<'_> {
                 self.convert(value, *ty)
                     .map_err(|error| position.error(error))?
             }
+            Expr::Call(call) if call.name.starts_with("$async_") => {
+                self.async_expression(call, expected)?
+            }
             Expr::Call(call) => self.call_expression(call)?,
             Expr::Field(object, field_name, position) => {
                 let mut object = self.expression(object, None)?;
+                if matches!(object.ty, Type::Actor(_)) {
+                    return Err(position.error("EASYNC001: actor state is private to its worker; use an asynclistener message"));
+                }
                 if object.ty == Type::String && field_name == "length" {
                     return Ok(Expression {
                         ty: Type::U64,
@@ -814,10 +876,14 @@ impl Checker<'_> {
                         kind: Kind::Unwrap(Box::new(object), position.line()),
                     };
                 }
-                let Type::Class(id) = object.ty else {
-                    return Err(
-                        position.error(format!("invalid access: {} has no methods", object.ty))
-                    );
+                let actor = matches!(object.ty, Type::Actor(_));
+                let id = match object.ty {
+                    Type::Class(id) | Type::Actor(id) => id,
+                    _ => {
+                        return Err(
+                            position.error(format!("invalid access: {} has no methods", object.ty))
+                        );
+                    }
                 };
                 let class = &self.classes[id as usize];
                 let method = class
@@ -833,6 +899,15 @@ impl Checker<'_> {
                 if method.name == "__new__" || (!method.public && self.owner != Some(id)) {
                     return Err(position
                         .error(format!("invalid access: method '{method_name}' is private")));
+                }
+                if actor && !method.listener {
+                    return Err(position.error(
+                        "only #[asynclistener] methods can be called through an Actor handle",
+                    ));
+                }
+                if !actor && method.listener {
+                    return Err(position
+                        .error("actor listeners require async.spawn_class; use the Actor handle"));
                 }
                 let method_function = method.function.clone();
                 let signature = &self.signatures[&method_function];
@@ -850,9 +925,29 @@ impl Checker<'_> {
                     )));
                 }
                 let arguments = self.arguments(arguments, &method_parameters)?;
-                Expression {
-                    ty: result_ty,
-                    kind: Kind::MethodCall(method_function, Box::new(object), arguments),
+                if actor {
+                    if result_ty.id() > u32::MAX >> 3 {
+                        return Err(
+                            position.error("listener result type nesting exceeds supported depth")
+                        );
+                    }
+                    self.ensure_transferable(result_ty)
+                        .map_err(|e| position.error(e))?;
+                    for argument in &arguments {
+                        self.ensure_transferable(argument.ty)
+                            .map_err(|e| position.error(e))?;
+                    }
+                    let mut message = vec![object];
+                    message.extend(arguments);
+                    Expression {
+                        ty: Type::Task(result_ty.id()),
+                        kind: Kind::Call(format!("$async.listen.{method_function}"), message),
+                    }
+                } else {
+                    Expression {
+                        ty: result_ty,
+                        kind: Kind::MethodCall(method_function, Box::new(object), arguments),
+                    }
                 }
             }
             Expr::Negate(value) => {
@@ -1146,6 +1241,9 @@ impl Checker<'_> {
             Statement::Call(call) => Instruction::Call(self.call_expression(call)?),
             Statement::SetField(object, field_name, value) => {
                 let object = self.expression(object, None)?;
+                if matches!(object.ty, Type::Actor(_)) {
+                    return Err("EASYNC001: actor state is private to its worker; use an asynclistener message".into());
+                }
                 let Type::Class(id) = object.ty else {
                     return Err(format!("invalid access: {} has no fields", object.ty));
                 };

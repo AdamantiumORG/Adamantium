@@ -17,7 +17,7 @@
 - [Professional Mode](language/professional.md)
 - [Decorators](language/decorators.md)
 - [Standard library specification](standard-library.md)
-- [Planned async model](language/async.md)
+- [Async tasks, actors and channels](language/async.md)
 
 ## Tutorials
 

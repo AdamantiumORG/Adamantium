@@ -100,8 +100,17 @@ pub enum Statement {
     Exit(Option<Expr>),
     Return,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AsyncKind {
+    Ordinary,
+    Function,
+    Listener,
+    HostOnly,
+}
+
 #[derive(Debug)]
 pub struct Function {
+    pub async_kind: AsyncKind,
     pub name: String,
     pub parameters: usize,
     pub optional_parameters: Vec<bool>,
@@ -121,12 +130,14 @@ pub struct ClassField {
 }
 #[derive(Clone, Debug)]
 pub struct ClassMethod {
+    pub listener: bool,
     pub name: String,
     pub function: String,
     pub public: bool,
 }
 #[derive(Clone, Debug)]
 pub struct ClassDefinition {
+    pub async_class: bool,
     pub id: u32,
     pub name: String,
     pub fields: Vec<ClassField>,

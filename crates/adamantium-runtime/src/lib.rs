@@ -1,3 +1,4 @@
+mod asynchronous;
 mod collections;
 pub mod types;
 
@@ -463,6 +464,9 @@ unsafe fn string_operation(request: &Request) -> Result<Value, String> {
 
 /// # Safety
 /// `request` must point to an initialized, writable Request owned by the caller.
+/// For operation 1000, `a` must reference immutable compiler-emitted IR bytes
+/// that remain live for the process lifetime, `b` a readable operation name,
+/// and `c` a readable array of rooted Values of the checked argument types.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ad_evaluate(request: *mut Request) -> u32 {
     let Some(request) = (unsafe { request.as_mut() }) else {
@@ -471,7 +475,9 @@ pub unsafe extern "C" fn ad_evaluate(request: *mut Request) -> u32 {
     let Some(ty) = Type::from_id(request.ty) else {
         return 2;
     };
-    let result = if let Some(op) =
+    let result = if request.operation == 1000 {
+        unsafe { asynchronous::evaluate(request) }
+    } else if let Some(op) =
         adamantium_types::collections::CollectionOperation::from_id(request.operation)
     {
         unsafe { collections::evaluate(request, op) }
@@ -906,9 +912,11 @@ mod argument_regression_tests {
 /// Terminates a generated program after releasing its optional backing storage.
 ///
 /// # Safety
-/// All threads must have finished using Adamantium values before calling this.
+/// No other thread may access native managed Values during shutdown. Isolated
+/// worker futures are cancelled and joined by this function before collection.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ad_exit(code: i32) -> ! {
+    asynchronous::shutdown();
     unsafe { types::clear_optional_storage() };
     std::process::exit(code)
 }

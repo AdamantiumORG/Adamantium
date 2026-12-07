@@ -1,12 +1,56 @@
 # Build configuration
 
-`adamantium build [PROJECT_DIRECTORY]` reads the optional `Adamantium.toml` in the project directory. When the directory is omitted, the command uses the current directory. Only the `build` subcommand loads this file. `adamantium run` and the bare-path command `adamantium PROJECT_DIRECTORY` retain their existing defaults and optimization flags. These profiles configure compiled Adamantium programs. The Cargo profiles in the compiler workspace control how Rust builds the compiler itself.
+`adamantium build [PROJECT_DIRECTORY]` reads `settings.toml` (with legacy `Adamantium.toml` support) in the project directory. When the directory is omitted, the command uses the current directory. Only the `build` subcommand loads build profiles from this file; project metadata is shared by project commands. `adamantium run` and the bare-path command `adamantium PROJECT_DIRECTORY` retain their existing defaults and optimization flags. These profiles configure compiled Adamantium programs. The Cargo profiles in the compiler workspace control how Rust builds the compiler itself.
+
+## Project settings
+
+Every new project contains `settings.toml`:
+
+```toml
+[heading]
+name = "HelloWorld"
+version = "0.1.0"
+description = ""
+authors = []
+professional = false
+
+[dev]
+
+[release]
+```
+
+`adamantium build` selects `[dev]`; `adamantium build --release` selects
+`[release]`. Set `garbage-collector = "normal"` in either profile to enable runtime
+collection safepoints. The default is `"none"` in every profile. When disabled,
+allocated backing storage stays alive until process exit, so long running
+allocation heavy programs can use more memory. Both NASM and C respect this
+setting. `[heading]` replaces the metadata from legacy `project.toml`, which
+remains readable when `settings.toml` is absent. Other build tables and custom
+`[profile.NAME]` profiles are also supported in `settings.toml`.
+
+`garbage-collector` is optional, as are `[dev]` and `[release]`. Omitting it
+uses `"none"`; a project only needs to specify it when enabling collection.
+
+You can define a custom profile directly as a table:
+
+```toml
+[example_build_setting]
+garbage-collector = "normal"
+opt-level = 2
+```
+
+Select it with `adamantium build --example_build_setting` or
+`adamantium build --profile example_build_setting`. Custom profiles also support
+`inherits = "release"`. Without inheritance, omitted options use compiler defaults.
+Names `heading`, `build`, `profile`, `target`, `linker`, `security`, and `diagnostics`
+are reserved configuration tables. Names matching CLI options can be selected
+using `--profile NAME`. Selecting more than one profile is an error.
 
 ## Profiles and precedence
 
 | Built-in profile | Settings |
 | --- | --- |
-| `default` | `-O1` |
+| `dev` / `default` | `-O1` |
 | `debug` | `-O0` and debug information for generated code |
 | `release` | `-O2`, with symbol stripping enabled by default on Linux hosts |
 | `performance` | Inherits `release`, uses the C backend and requests `-O3` |
@@ -18,7 +62,7 @@
 | `benchmark` | `-O2` and build timings |
 | `safe` | `-O1`, with RELRO, immediate binding and a non-executable stack on Linux hosts, or debug information on other hosts |
 
-`--profile` selects the profile first, followed by `[build].profile` and then `default`. The compiler applies its base defaults, the selected profile from parent to child, the top-level configuration tables, and finally CLI overrides. A `[profile.NAME]` table extends a built-in of the same name or defines a new profile with an optional `inherits` parent. Unknown fields, missing parents, and inheritance cycles produce configuration errors, including in unselected profiles.
+`--profile` selects the profile first, followed by `[build].profile` and then `dev`. The compiler applies its base defaults, the selected profile from parent to child, the top-level configuration tables, and finally CLI overrides. A `[profile.NAME]` table extends a built-in of the same name or defines a new profile with an optional `inherits` parent. Unknown fields, missing parents, and inheritance cycles produce configuration errors, including in unselected profiles.
 
 The built-in defaults depend on the compiler host. When building for a non-Linux target from a Linux host, set `[linker].strip = false` for `release`, `performance`, `size`, or `ultra`. With `safe`, set `relro = false` and `immediate-binding = false` in `[linker]` and `nx = false` in `[security]`. Enabled hardening flags, symbol stripping, and custom linker arguments require a Linux target.
 
@@ -64,6 +108,7 @@ The compiler accepts fixed compatibility values such as `lto = "off"`, `codegen-
 
 | Option | Effect |
 | --- | --- |
+| `--release` | Select the release profile. |
 | `--profile NAME` | Select a built-in or custom profile. |
 | `--opt-level LEVEL` | Select `0`, `1`, `2`, `3`, `s`, or `z`. The corresponding shorthand flags are `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, and `-Oz`. |
 | `--target TRIPLE` | Select a supported target triple or `native` for the host. |

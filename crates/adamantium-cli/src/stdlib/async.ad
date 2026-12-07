@@ -1,0 +1,2 @@
+// Native async module. Its typed intrinsics are checked by the compiler and
+// executed by the isolated cooperative runtime, not ordinary decorator calls.

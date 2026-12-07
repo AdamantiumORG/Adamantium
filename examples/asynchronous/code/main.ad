@@ -1,0 +1,49 @@
+use std/[async, asyncfun, asyncclass, asynclistener];
+
+#[asyncfun]
+fun twice(value:i32) result:i32 {
+    async.sleep(10);
+    result = value * 2;
+}
+
+#[asyncclass]
+class Counter(value:i32) {
+    fun __new__() {}
+
+    #[asynclistener]
+    fun add(amount:i32) {
+        self.value = self.value + amount;
+    }
+
+    #[asynclistener]
+    fun read() result:i32 {
+        result = self.value;
+    }
+}
+
+#[asyncfun]
+fun publish(queue:Channel[string]) {
+    async.sleep(10);
+    async.send(queue, "Hello from a worker");
+    async.close(queue);
+}
+
+fun main() {
+    async.configure(2);
+
+    var task = twice(21);
+    print.newline(async.state(task));
+    async.spawn(task);
+    print.newline(async.await(task));
+
+    var counter = async.spawn_class(Counter(value=0));
+    counter.add(10);
+    counter.add(20);
+    print.newline(async.await(counter.read()));
+
+    var messages = async.channel(1):Channel[string];
+    var writer = async.spawn(publish(messages));
+    print.newline(async.unwrap(async.receive(messages)));
+    async.await(writer);
+    async.shutdown(counter);
+}

@@ -1,0 +1,9 @@
+[heading]
+name = "AsyncExample"
+version = "1.0.0"
+description = "Cooperative tasks, isolated actors, and channels"
+authors = []
+
+[dev]
+
+[release]

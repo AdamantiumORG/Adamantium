@@ -154,7 +154,8 @@ fn global_options(arguments: &mut Vec<OsString>) -> Result<GlobalOptions, String
 fn error_exit_code(error: &str) -> ExitCode {
     let code = if error.contains("linker") || error.contains("NASM") {
         5
-    } else if error.contains("project.toml")
+    } else if error.contains("settings.toml")
+        || error.contains("project.toml")
         || error.contains("requirement.toml")
         || error.contains("configuration")
     {
@@ -214,7 +215,8 @@ Usage:\n\
   adamantium --version\n\n\
 Options:\n\
   -O0, -O1, -O2, -O3, -Os, -Oz    Select optimization level (default: -O1)\n\
-  --profile NAME    Select a built-in or custom Adamantium.toml profile\n\
+  --release         Build with the release profile\n\
+  --profile NAME    Select a built-in or custom settings.toml profile\n\
   --opt-level LEVEL Select 0, 1, 2, 3, s, z (3/z extend C backend optimization)\n\
   --target TRIPLE   Select a supported target; native selects the host\n\
   --target-cpu CPU  generic or native (native requires the C backend)\n\
@@ -472,7 +474,12 @@ fn action(args: Vec<OsString>) -> Result<Action, String> {
             let values = values.by_ref().collect::<Vec<_>>();
             let (root, filter) = match values.as_slice() {
                 [] => (PathBuf::from(current_directory()?), None),
-                [one] if Path::new(one).join("project.toml").is_file() => (one.into(), None),
+                [one]
+                    if (Path::new(one).join("settings.toml").is_file()
+                        || Path::new(one).join("project.toml").is_file()) =>
+                {
+                    (one.into(), None)
+                }
                 [one] => (
                     PathBuf::from(current_directory()?),
                     Some(one.to_string_lossy().into_owned()),
@@ -1052,8 +1059,15 @@ fn emit_configured(
     }?;
     if portable {
         let source = target.join(format!("{output_name}.c"));
-        fs::write(&source, native_target::source_text(&optimized, entry)?)
-            .map_err(|error| error.to_string())?;
+        fs::write(
+            &source,
+            configured_build::gc_source(
+                native_target::source_text(&optimized, entry)?,
+                config,
+                true,
+            ),
+        )
+        .map_err(|error| error.to_string())?;
         if config.is_some_and(|c| c.text("emit") == "c") {
             return Ok(source);
         }
@@ -1080,10 +1094,14 @@ fn emit_configured(
 
     fs::write(
         &asm,
-        codegen::assembly_entry(
-            &optimized,
-            entry,
-            config.map_or(level.optimizes_assembly(), |config| config.flag("peephole")),
+        configured_build::gc_source(
+            codegen::assembly_entry(
+                &optimized,
+                entry,
+                config.map_or(level.optimizes_assembly(), |config| config.flag("peephole")),
+            ),
+            config,
+            false,
         ),
     )
     .map_err(|e| e.to_string())?;
@@ -1204,20 +1222,20 @@ fn doctor(root: &Path) -> Result<ExitCode, String> {
         &mut failures,
     );
 
-    if root.join("project.toml").is_file() {
+    if root.join("settings.toml").is_file() || root.join("project.toml").is_file() {
         match analyze(root) {
             Ok(_) => println!("[ok] project and package configuration: {}", root.display()),
             Err(error) => {
                 failures += 1;
                 println!("[error] project or package configuration: {error}");
                 println!(
-                    "        help: fix project.toml, requirement.toml, and reported source errors"
+                    "        help: fix settings.toml, requirement.toml, and reported source errors"
                 );
             }
         }
     } else {
         println!(
-            "[skip] project configuration: no project.toml in {}",
+            "[skip] project configuration: no settings.toml or project.toml in {}",
             root.display()
         );
     }
@@ -1327,7 +1345,7 @@ fn clean_project(root: &Path) -> Result<(), String> {
     let root = requested_root
         .canonicalize()
         .map_err(|error| format!("{}: {error}", requested_root.display()))?;
-    read_toml(&root.join("project.toml"))?;
+    adamantium_project::read_manifest(&root).map_err(|errors| errors.join("\n"))?;
     let _guard = configured_build::BuildLock::acquire(root.join(".adamantium-build-lock"))?;
     let target = root.join("target");
     if !target.exists() {
@@ -2021,6 +2039,15 @@ fn analyze_sources(
                 format!("{}:{error}", source_path.display())
             }
         })?;
+    let mut parsed = parsed;
+    for function in &mut parsed.functions {
+        if bindings
+            .iter()
+            .any(|binding| binding.canonical == function.name)
+        {
+            function.async_kind = syntax::AsyncKind::HostOnly;
+        }
+    }
     let mut statements = typed::check_module_diagnostic(&parsed, sources).map_err(|located| {
         let path = if located.module.is_empty() {
             source_path.clone()
@@ -2094,7 +2121,12 @@ fn load_modules(
                     .filter(|module| {
                         !matches!(
                             module.as_str(),
-                            "std/io" | "std/collections" | "std/math" | "std/lists" | "std/stats"
+                            "std/async"
+                                | "std/io"
+                                | "std/collections"
+                                | "std/math"
+                                | "std/lists"
+                                | "std/stats"
                         ) && !local_packages.contains(module.as_str())
                     })
                     .collect()

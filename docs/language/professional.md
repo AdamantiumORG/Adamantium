@@ -1,8 +1,9 @@
 # Professional Mode
 
-Enable Professional Mode in `project.toml`:
+Enable Professional Mode in `settings.toml`:
 
 ```toml
+[heading]
 professional = true
 ```
 

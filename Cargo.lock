@@ -86,6 +86,8 @@ version = "0.1.0"
 dependencies = [
  "adamantium-lexer",
  "adamantium-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -161,6 +163,7 @@ dependencies = [
 name = "adamantium-runtime"
 version = "0.1.0"
 dependencies = [
+ "adamantium-ir",
  "adamantium-stdlib",
  "adamantium-types",
  "adamantium-wasm",
@@ -203,6 +206,7 @@ name = "adamantium-types"
 version = "0.1.0"
 dependencies = [
  "rustc_apfloat",
+ "serde",
 ]
 
 [[package]]

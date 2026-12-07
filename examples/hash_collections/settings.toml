@@ -1,4 +1,9 @@
+[heading]
 name="HashCollections"
 version="0.1.0"
 description="Generic hash maps and sets"
 authors=["Adamantium contributors"]
+
+[dev]
+
+[release]

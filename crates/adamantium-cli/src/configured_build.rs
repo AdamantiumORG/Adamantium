@@ -244,3 +244,16 @@ impl Drop for BuildLock {
         let _ = fs::remove_file(&self.0);
     }
 }
+
+/// Disable collection safepoints while retaining balanced frame registration.
+/// Runtime backing storage is still released when the process exits.
+pub fn gc_source(source: String, config: Option<&Config>, portable: bool) -> String {
+    if config.is_some_and(|config| config.text("garbage-collector") == "normal") {
+        return source;
+    }
+    if portable {
+        source.replace("ad_gc_collect();", "((void)0);")
+    } else {
+        source.replace("    call ad_gc_collect\n", "")
+    }
+}

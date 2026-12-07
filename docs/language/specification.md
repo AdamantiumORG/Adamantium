@@ -8,7 +8,7 @@ future work are outside this contract.
 The freeze covers source programs, compile-time behavior, runtime-visible
 behavior, project modules, packages, and tests. It does not freeze compiler
 internals, diagnostics wording, generated assembly, optimizations, the package
-download transport, or the future async language extension.
+download transport, or the experimental [async language extension](async.md).
 
 ## Compatibility
 

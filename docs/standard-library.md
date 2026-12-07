@@ -25,7 +25,7 @@ rules and include tests on every supported host.
 | `filesystem` | Read, write, append, list, create, test, and remove paths |
 | `json` | Parse, validate, compact, and pretty-print JSON |
 | `math` | Trigonometric functions in radians and high-precision pi constants |
-| `asynchronous` | Spawn a task and join it while converting task panics into errors |
+| `asynchronous` | Cooperative worker pool, tasks, timers, actors and channels; [language bindings](async-runtime.md) |
 | `testing` | Equality and boolean assertions with readable failures |
 
 ## Public API
@@ -45,7 +45,7 @@ language-style names, but must preserve these arguments, results, and effects.
 | `filesystem` | `read_text`, `write_text`, `append_text`, `create_directory`, `remove`, `exists`, `list` |
 | `json` | `parse`, `compact`, `pretty` |
 | `math` | `sin`, `cos`, `tan`, `PI`, `PI_F64` |
-| `asynchronous` | `Task.spawn`, `Task.join` |
+| `asynchronous` | `Runtime.new`, `Runtime.create`, `Runtime.spawn`, `Runtime.sleep`, `Task.join`, `Task.cancel`, `Actor.spawn`, `channel`, `join_all`, `yield_now` |
 | `testing` | `equal`, `truthy` |
 
 Collection transformations return new values and do not modify their input.

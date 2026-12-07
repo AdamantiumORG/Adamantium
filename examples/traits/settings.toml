@@ -1,4 +1,9 @@
+[heading]
 name="Traits"
 version="0.1.0"
 description="Trait implementation by a class"
 authors=["Adamantium contributors"]
+
+[dev]
+
+[release]

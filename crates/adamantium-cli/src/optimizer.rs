@@ -754,7 +754,12 @@ fn remove_dead_functions(program: &mut Program, entry: &str) {
 fn collect_calls_expression(expression: &Expression, calls: &mut VecDeque<String>) {
     match &expression.kind {
         Kind::Call(name, args) | Kind::Construct(_, args, name) => {
-            calls.push_back(name.clone());
+            calls.push_back(
+                name.strip_prefix("$async.create.")
+                    .or_else(|| name.strip_prefix("$async.listen."))
+                    .unwrap_or(name)
+                    .to_owned(),
+            );
             for a in args {
                 collect_calls_expression(a, calls);
             }

@@ -4,6 +4,7 @@ use adamantium_codegen::target::{OperatingSystem, Target};
 use std::{collections::BTreeMap, ffi::OsString, fs, path::Path};
 
 const DEFAULTS: &str = r#"
+garbage-collector = "none"
 opt-level = "1"
 lto = "off"
 codegen-units = 1
@@ -35,6 +36,8 @@ panic = "abort"
 "#;
 
 const BUILTINS: &str = r#"
+[dev]
+opt-level = "1"
 [default]
 opt-level = "1"
 [debug]
@@ -74,6 +77,7 @@ immediate-binding = true
 nx = true
 "#;
 const PROFILE_KEYS: &[&str] = &[
+    "garbage-collector",
     "inherits",
     "opt-level",
     "lto",
@@ -144,6 +148,16 @@ impl Overrides {
                 result.explain = true;
                 continue;
             }
+            if text == "--release" {
+                if result
+                    .values
+                    .insert("profile".into(), "release".into())
+                    .is_some()
+                {
+                    return Err("duplicate configuration option 'profile'".into());
+                }
+                continue;
+            }
             if text == "--timings" {
                 result.values.insert("timings".into(), true.into());
                 continue;
@@ -161,6 +175,16 @@ impl Overrides {
                     return Err(format!(
                         "unknown optimization level '{text}'; expected -O0, -O1, -O2, -O3, -Os, or -Oz"
                     ));
+                }
+                _ if text.starts_with("--") && text.len() > 2 && !text.contains('=') => {
+                    if result
+                        .values
+                        .insert("profile".into(), text[2..].into())
+                        .is_some()
+                    {
+                        return Err("duplicate configuration option 'profile'".into());
+                    }
+                    continue;
                 }
                 _ if text.starts_with('-') => {
                     return Err(format!("unknown option '{text}'; use --help"));
@@ -243,7 +267,11 @@ fn resolve(
 }
 impl Config {
     pub fn load(root: &Path, overrides: &Overrides) -> Result<Self, String> {
-        let path = root.join("Adamantium.toml");
+        let path = if root.join("settings.toml").exists() {
+            root.join("settings.toml")
+        } else {
+            root.join("Adamantium.toml")
+        };
         let file = match fs::read_to_string(&path) {
             Ok(text) => text
                 .parse::<toml::Table>()
@@ -251,17 +279,22 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
             Err(e) => return Err(format!("configuration {}: {e}", path.display())),
         };
-        check_keys(
-            &file,
-            &[
-                "build",
-                "profile",
-                "target",
-                "linker",
-                "security",
-                "diagnostics",
-            ],
-        )?;
+        if !root.join("settings.toml").exists() {
+            check_keys(
+                &file,
+                &[
+                    "heading",
+                    "dev",
+                    "release",
+                    "build",
+                    "profile",
+                    "target",
+                    "linker",
+                    "security",
+                    "diagnostics",
+                ],
+            )?;
+        }
         let mut profiles = BTreeMap::new();
         let builtins = BUILTINS.parse::<toml::Table>().map_err(|e| e.to_string())?;
         for (name, value) in builtins {
@@ -284,6 +317,31 @@ impl Config {
                 let table = value
                     .as_table()
                     .ok_or("configuration: each profile must be a table")?;
+                check_keys(table, PROFILE_KEYS)?;
+                profiles
+                    .entry(name.clone())
+                    .or_default()
+                    .extend(table.clone());
+            }
+        }
+        if path.file_name().is_some_and(|name| name == "settings.toml") {
+            adamantium_project::read_manifest(root).map_err(|errors| errors.join("\n"))?;
+        }
+        for (name, value) in &file {
+            if ![
+                "heading",
+                "build",
+                "profile",
+                "target",
+                "linker",
+                "security",
+                "diagnostics",
+            ]
+            .contains(&name.as_str())
+            {
+                let table = value
+                    .as_table()
+                    .ok_or_else(|| format!("configuration: {name} must be a table"))?;
                 check_keys(table, PROFILE_KEYS)?;
                 profiles
                     .entry(name.clone())
@@ -382,7 +440,7 @@ impl Config {
         validate_values(&sections)?;
         let selected = string(&overrides.values, "profile")
             .or_else(|| string(&sections, "profile"))
-            .unwrap_or("default");
+            .unwrap_or("dev");
         let mut values = DEFAULTS.parse::<toml::Table>().map_err(|e| e.to_string())?;
         values.extend(resolve(selected, &profiles, &mut Vec::new())?);
         values.extend(sections.clone());
@@ -580,6 +638,11 @@ fn validate_values(values: &toml::Table) -> Result<(), String> {
                 return Err(format!(
                     "configuration: individual '{key}' selection is unsupported; select opt-level instead (passes are coupled)"
                 ));
+            }
+            "garbage-collector" => {
+                if ![Some("none"), Some("normal")].contains(&value.as_str()) {
+                    return Err(invalid());
+                }
             }
             "opt-level" => {
                 let text = value

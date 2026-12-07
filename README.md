@@ -117,6 +117,7 @@ Explore complete projects in [`examples`](examples/README.md).
 - Static types with inference and Professional Mode with explicit declarations
 - Functions, classes, enums, traits, generics, lists, and optional values
 - `if`, exhaustive `match`, `for`, `while`, `until`, and `loop`
+- Experimental [async tasks, isolated actors and channels](docs/async-runtime.md) on a configurable worker pool
 - Modules through `pack` and `use`
 - Bundled math, generic List algorithms, and descriptive statistics (`std/math`, `std/lists`, `std/stats`)
 - Checked aliases, offsets, lifecycle hooks, and memory diagnostics
@@ -197,7 +198,7 @@ FirstProject/
 |-- code/
 |   `-- main.ad
 |-- target/
-|-- project.toml
+|-- settings.toml
 `-- requirement.toml
 ```
 

@@ -1,4 +1,5 @@
 mod ast;
+mod async_syntax;
 mod diagnostics;
 mod lexer;
 mod parser;

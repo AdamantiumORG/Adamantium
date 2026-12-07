@@ -76,10 +76,10 @@ pub fn create(root: &Path) -> Result<(), String> {
     fs::create_dir(root.join("target"))
         .map_err(|e| format!("could not create target directory: {e}"))?;
     fs::write(
-        root.join("project.toml"),
-        format!("name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"\"\nauthors = []\nprofessional = false\n"),
+        root.join("settings.toml"),
+        format!("[heading]\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"\"\nauthors = []\nprofessional = false\n\n[dev]\n\n[release]\n"),
     )
-    .map_err(|e| format!("could not create project.toml: {e}"))?;
+    .map_err(|e| format!("could not create settings.toml: {e}"))?;
     fs::write(root.join("requirement.toml"), "[packages]\n")
         .map_err(|e| format!("could not create requirement.toml: {e}"))?;
     fs::write(
@@ -101,7 +101,7 @@ pub fn initialize(root: &Path) -> Result<(), String> {
         .and_then(|name| name.to_str())
         .ok_or("project path must end with a valid UTF-8 project name")?;
     validate_name(name)?;
-    for manifest in ["project.toml", "requirement.toml"] {
+    for manifest in ["settings.toml", "project.toml", "requirement.toml"] {
         if root.join(manifest).exists() {
             return Err(format!(
                 "{} already contains {manifest}; refusing to overwrite an existing project",
@@ -120,10 +120,10 @@ pub fn initialize(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("could not create {}: {e}", main.display()))?;
     }
     fs::write(
-        root.join("project.toml"),
-        format!("name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"\"\nauthors = []\nprofessional = false\n"),
+        root.join("settings.toml"),
+        format!("[heading]\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"\"\nauthors = []\nprofessional = false\n\n[dev]\n\n[release]\n"),
     )
-    .map_err(|e| format!("could not create project.toml: {e}"))?;
+    .map_err(|e| format!("could not create settings.toml: {e}"))?;
     fs::write(root.join("requirement.toml"), "[packages]\n")
         .map_err(|e| format!("could not create requirement.toml: {e}"))?;
     let gitignore = root.join(".gitignore");
@@ -142,7 +142,17 @@ pub fn read_toml(path: &Path) -> Result<toml::Table, String> {
 }
 
 pub fn read_manifest(root: &Path) -> Result<Manifest, Vec<String>> {
-    let table = read_toml(&root.join("project.toml")).map_err(|e| vec![e])?;
+    let settings = root.join("settings.toml");
+    let table = if settings.exists() {
+        read_toml(&settings)
+            .map_err(|e| vec![e])?
+            .get("heading")
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .ok_or_else(|| vec!["settings.toml: missing [heading] table".to_owned()])?
+    } else {
+        read_toml(&root.join("project.toml")).map_err(|e| vec![e])?
+    };
     let mut errors = Vec::new();
     let name = string_field(&table, "name", &mut errors);
     if let Some(name) = &name
@@ -397,7 +407,7 @@ mod tests {
             fs::read_to_string(root.join("code/main.ad")).unwrap(),
             "fun main() {}\n"
         );
-        assert!(root.join("project.toml").is_file());
+        assert!(root.join("settings.toml").is_file());
         assert!(
             initialize(&root)
                 .unwrap_err()

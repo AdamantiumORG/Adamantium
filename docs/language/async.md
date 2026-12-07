@@ -1,56 +1,28 @@
-# Planned async model
+# Async tasks and actors
 
-Async is a design document, not an implemented Adamantium feature. The words
-`async` and `await` are not accepted syntax yet, and programs must not depend on
-the model below until the corresponding roadmap items and tests are complete.
+Adamantium supports experimental `std/async` execution through `#[asyncfun]`,
+`#[asyncclass]` and `#[asynclistener]`. Both native backends embed checked typed
+IR for resumable execution on a fixed worker pool. Mutable messages and results
+are copied between isolated contexts; raw native heap pointers are not shared.
 
-## Proposed syntax
-
-An asynchronous function will declare `async fun` and return its normal result
-type. Calling it will create a typed task. `await` will suspend the current task
-until that result or error is available:
+See the [async language API and implementation limits](../async-runtime.md)
+and the [complete runnable example](../../examples/asynchronous/code/main.ad).
 
 ```adamantium
-async fun load(path:string) result:string {
-    result=await files.read_async(path);
+use std/[async, asyncfun];
+
+#[asyncfun]
+fun answer() result:i32 {
+    async.sleep(10);
+    result = 42;
 }
 
-async fun main() {
-    var text=await load("data.txt");
-    print.newline(text);
+fun main() {
+    var task = async.spawn(answer());
+    print.newline(async.await(task));
 }
 ```
 
-This syntax remains provisional and may change before implementation.
-
-## Execution model
-
-- Async functions lower to explicit state machines in MIR.
-- A task owns its suspended frame and captured local values.
-- `await` is the only implicit suspension point.
-- The initial runtime will use cooperative scheduling. It will not promise one
-  operating-system thread per task.
-- Blocking standard-library operations remain blocking unless their API is
-  explicitly asynchronous.
-- Dropping the final task handle cancels a task only at a defined cancellation
-  point; cleanup hooks run before its frame is released.
-
-## Types, errors, and memory safety
-
-Task results retain their declared Adamantium type. Recoverable errors propagate
-through `await` and integrate with `try`; panics keep their source location and
-remain distinct from recoverable errors. Aliases and offsets may not outlive a
-suspended frame. The compiler must reject borrowed or aliased values crossing an
-`await` unless their storage is owned by the task for the complete suspension.
-
-Class lifecycle hooks cannot suspend during the initial implementation. Package
-calls are also synchronous until the WASM ABI defines polling, cancellation,
-and resource ownership. These restrictions keep async from weakening the
-existing memory-safety model.
-
-## Acceptance requirements
-
-Async becomes supported only after parser, type-checker, MIR lowering, runtime,
-code-generation, cancellation, error, lifecycle, and cross-platform tests pass.
-The implementation must preserve deterministic test execution and report task
-leaks or invalid captures as structured compiler diagnostics.
+Async bodies currently execute through a typed-IR interpreter backed by Rust
+futures. Native coroutine lowering, an I/O reactor and structured child-task
+cancellation remain future work. Main and lifecycle hooks remain synchronous.

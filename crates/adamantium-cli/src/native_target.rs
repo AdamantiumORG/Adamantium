@@ -10,7 +10,11 @@ pub fn build(root: &Path, config: &build_config::Config) -> Result<PathBuf, Stri
     let program =
         optimizer::optimize_with_inlining(program, "main", level, config.flag("inlining"))?;
     let source = directory.join(format!("{name}.c"));
-    fs::write(&source, source_text(&program, "main")?).map_err(|e| e.to_string())?;
+    fs::write(
+        &source,
+        configured_build::gc_source(source_text(&program, "main")?, Some(config), true),
+    )
+    .map_err(|e| e.to_string())?;
     if config.text("emit") == "c" {
         return Ok(source);
     }

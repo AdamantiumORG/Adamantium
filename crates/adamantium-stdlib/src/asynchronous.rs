@@ -1,34 +1,30 @@
-//! A small task abstraction backed by native threads.
+//! Cooperative host executor. Generated Adamantium heap values are not supported.
+//!
+//! Host data cannot borrow a caller's stack:
+//! ```compile_fail
+//! use adamantium_stdlib::asynchronous::Runtime;
+//! let runtime = Runtime::new(1).unwrap();
+//! let text = String::from("owned by caller");
+//! runtime.spawn(async { text.len() });
+//! ```
+//! Non-thread-safe mutable aliases cannot cross the worker boundary:
+//! ```compile_fail
+//! use adamantium_stdlib::asynchronous::Runtime;
+//! use std::{cell::RefCell, rc::Rc};
+//! let runtime = Runtime::new(1).unwrap();
+//! let shared = Rc::new(RefCell::new(0));
+//! runtime.spawn(async move { *shared.borrow_mut() += 1; });
+//! ```
+//!
+//! Futures and their results must own `Send + 'static` data. A poll must return
+//! promptly; blocking work blocks a pool worker. See `docs/async-runtime.md`.
 
-use crate::{Error, Result};
+#![doc = include_str!("../../../docs/async-runtime.md")]
 
-#[derive(Debug)]
-pub struct Task<T>(std::thread::JoinHandle<T>);
+mod channel;
+mod executor;
+mod timer;
 
-impl<T: Send + 'static> Task<T> {
-    pub fn spawn(function: impl FnOnce() -> T + Send + 'static) -> Self {
-        Self(std::thread::spawn(function))
-    }
-
-    pub fn join(self) -> Result<T> {
-        self.0
-            .join()
-            .map_err(|_| Error::new("async.join", "task panicked"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn task_returns_its_value() {
-        assert_eq!(Task::spawn(|| 21 * 2).join().unwrap(), 42);
-    }
-
-    #[test]
-    fn task_panic_is_reported_as_an_error() {
-        let error = Task::spawn(|| panic!("worker failed")).join().unwrap_err();
-        assert_eq!(error, Error::new("async.join", "task panicked"));
-    }
-}
+pub use channel::{Actor, Receiver, Sender, TrySendError, channel};
+pub use executor::{Runtime, Task, TaskState, current_task, current_worker, join_all, yield_now};
+pub use timer::Sleep;

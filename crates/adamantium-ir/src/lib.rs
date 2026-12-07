@@ -31,13 +31,13 @@ pub struct Program {
 pub mod typed {
     use super::HashMap;
 
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
     pub enum ValueTest {
         Truthy,
         Present,
     }
 
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
     pub enum ArithmeticOperator {
         Add,
         Subtract,
@@ -46,7 +46,7 @@ pub mod typed {
         Remainder,
     }
 
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
     pub enum ComparisonOperator {
         Equal,
         NotEqual,
@@ -56,19 +56,19 @@ pub mod typed {
         GreaterEqual,
     }
 
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
     pub enum LogicalOperator {
         And,
         Or,
     }
 
-    #[derive(Clone)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub struct Expression<T, V> {
         pub ty: T,
         pub kind: ExpressionKind<T, V>,
     }
 
-    #[derive(Clone)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub enum ExpressionKind<T, V> {
         Constant(V),
         String(Vec<u8>),
@@ -114,7 +114,7 @@ pub mod typed {
 
     pub type MatchBranch<T, V> = (Expression<T, V>, Vec<Statement<T, V>>);
 
-    #[derive(Clone)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub enum Statement<T, V> {
         Noop,
         Assign(usize, Expression<T, V>),
@@ -148,7 +148,7 @@ pub mod typed {
         Return,
     }
 
-    #[derive(Clone)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub struct Function<T, V> {
         pub name: String,
         pub parameters: usize,
@@ -158,7 +158,7 @@ pub mod typed {
         pub parameter_names: Vec<String>,
     }
 
-    #[derive(Clone)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub struct Program<T, V> {
         pub functions: Vec<Function<T, V>>,
         pub class_sizes: Vec<usize>,
@@ -166,7 +166,7 @@ pub mod typed {
         pub package_functions: HashMap<String, PackageFunction<T>>,
     }
 
-    #[derive(Clone)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub struct PackageFunction<T> {
         pub wasm_path: String,
         pub command: String,
@@ -174,16 +174,25 @@ pub mod typed {
         pub filesystem: u32,
     }
 
-    #[derive(Clone)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub struct Class<T> {
         pub name: String,
         pub fields: Vec<ClassField<T>>,
     }
 
-    #[derive(Clone)]
+    #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub struct ClassField<T> {
         pub name: String,
         pub ty: T,
         pub public: bool,
+    }
+}
+
+impl typed::Program<adamantium_types::Type, adamantium_types::Value> {
+    pub fn async_image(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("typed IR serializes without pointers")
+    }
+    pub fn from_async_image(bytes: &[u8]) -> Result<Self, String> {
+        serde_json::from_slice(bytes).map_err(|error| format!("invalid async IR image: {error}"))
     }
 }

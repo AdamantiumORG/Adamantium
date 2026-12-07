@@ -899,7 +899,10 @@ impl Parser<'_> {
         let Token::Word(name) = self.next() else {
             return Err(position.error("expected a type name"));
         };
-        if name == "List" || name == "Optional" {
+        if matches!(name.as_str(), "List" | "Optional")
+            || (matches!(name.as_str(), "Task" | "Channel" | "Actor")
+                && self.peek() == &Token::Symbol('['))
+        {
             self.symbol('[')?;
             let element = self.type_name()?;
             self.symbol(']')?;
@@ -908,6 +911,25 @@ impl Parser<'_> {
             }
             return Ok(if name == "List" {
                 Type::List(element.id())
+            } else if name == "Actor" {
+                let Type::Class(id) = element else {
+                    return Err(position.error("Actor requires an asyncclass type"));
+                };
+                if !self
+                    .classes
+                    .values()
+                    .any(|class| class.id == id && class.async_class)
+                {
+                    return Err(position.error("Actor requires #[asyncclass]"));
+                }
+                Type::Actor(id)
+            } else if name == "Task" {
+                Type::Task(element.id())
+            } else if name == "Channel" {
+                if element.id() > u32::MAX >> 7 {
+                    return Err(position.error("channel type nesting exceeds supported depth"));
+                }
+                Type::Channel(element.id())
             } else {
                 Type::Optional(element.id())
             });
@@ -956,7 +978,24 @@ impl Parser<'_> {
         let mut arguments = Vec::new();
         if !self.take(Token::Symbol(')')) {
             loop {
-                arguments.push(self.expression(0)?);
+                if name == "$async_spawn"
+                    && let Some((Token::Word(function), position)) =
+                        self.tokens.get(self.cursor).cloned()
+                    && self
+                        .tokens
+                        .get(self.cursor + 1)
+                        .is_some_and(|t| t.0 == Token::Symbol(')'))
+                    && !self.bindings.contains_key(&function)
+                {
+                    self.next();
+                    arguments.push(Expr::Call(Call {
+                        name: function,
+                        arguments: Vec::new(),
+                        position,
+                    }));
+                } else {
+                    arguments.push(self.expression(0)?);
+                }
                 if self.take(Token::Symbol(')')) {
                     break;
                 }
@@ -1912,7 +1951,10 @@ impl Parser<'_> {
                 .iter()
                 .any(|decorator: &Decorator| decorator.name == name)
             {
-                return Err(position.error(format!("decorator '{name}' is specified twice")));
+                return Err(position.error(format!(
+                    "decorator '{}' is specified twice",
+                    name.strip_prefix('$').unwrap_or(&name)
+                )));
             }
             decorators.push(Decorator {
                 name,
@@ -1956,6 +1998,18 @@ impl Parser<'_> {
         }
         self.word("fun")?;
         let source_name = self.name()?;
+        for decorator in decorators {
+            if decorator.name == "$asyncclass" {
+                return Err(decorator
+                    .position
+                    .error("asyncclass requires a class declaration"));
+            }
+            if decorator.name == "$asyncfun" && source_name == "main" {
+                return Err(decorator
+                    .position
+                    .error("main must remain synchronous; schedule async tasks from main"));
+            }
+        }
         if owner.is_some()
             && matches!(
                 source_name.as_str(),
@@ -2004,7 +2058,13 @@ impl Parser<'_> {
                 };
                 if matches!(
                     inner,
-                    Type::Class(_) | Type::List(_) | Type::Enum(_) | Type::None
+                    Type::Class(_)
+                        | Type::List(_)
+                        | Type::Enum(_)
+                        | Type::Task(_)
+                        | Type::Actor(_)
+                        | Type::Channel(_)
+                        | Type::None
                 ) {
                     return Err(self.position().error(format!(
                         "main parameter type {inner} cannot be read from the command line"
@@ -2024,6 +2084,12 @@ impl Parser<'_> {
                     .error(format!("{source_name} must have no parameters")));
             }
             None
+        } else if self.peek() == &Token::Symbol('{')
+            && decorators
+                .iter()
+                .any(|d| matches!(d.name.as_str(), "$asyncfun" | "$asynclistener"))
+        {
+            None
         } else {
             let position = self.position();
             let result_name = self.name()?;
@@ -2042,7 +2108,48 @@ impl Parser<'_> {
         self.symbol('{')?;
         let mut statements = Vec::new();
         let mut positions = Vec::new();
+        let mut async_kind = AsyncKind::Ordinary;
         for decorator in decorators {
+            if matches!(decorator.name.as_str(), "$asyncfun" | "$asynclistener") {
+                if !decorator.arguments.is_empty()
+                    || decorator.excluded
+                    || async_kind != AsyncKind::Ordinary
+                {
+                    return Err(decorator
+                        .position
+                        .error("invalid or conflicting async attribute"));
+                }
+                async_kind = if decorator.name == "$asyncfun" {
+                    AsyncKind::Function
+                } else {
+                    AsyncKind::Listener
+                };
+                if async_kind == AsyncKind::Listener
+                    && !owner
+                        .as_ref()
+                        .is_some_and(|(name, _)| self.classes[name].async_class)
+                {
+                    return Err(decorator
+                        .position
+                        .error("asynclistener requires an asyncclass method"));
+                }
+                if owner.is_some()
+                    && matches!(
+                        source_name.as_str(),
+                        "__new__" | "__change__" | "__remove__"
+                    )
+                {
+                    return Err(decorator
+                        .position
+                        .error("async attributes cannot be applied to class lifecycle hooks"));
+                }
+                if async_kind == AsyncKind::Function && owner.is_some() {
+                    return Err(decorator
+                        .position
+                        .error("use asynclistener for actor methods"));
+                }
+                continue;
+            }
             let arguments = decorator
                 .arguments
                 .iter()
@@ -2083,6 +2190,7 @@ impl Parser<'_> {
             |(class, _)| format!("{class}__{source_name}"),
         );
         Ok(Function {
+            async_kind,
             name,
             parameters,
             optional_parameters,
@@ -2208,6 +2316,19 @@ impl Parser<'_> {
         Ok(name)
     }
     fn class_declaration(&mut self, decorators: &[Decorator]) -> Result<Vec<Function>, String> {
+        let async_class = decorators.iter().any(|d| d.name == "$asyncclass");
+        for attribute in decorators {
+            if attribute.name == "$asyncclass"
+                && (!attribute.arguments.is_empty() || attribute.excluded)
+            {
+                return Err(attribute
+                    .position
+                    .error("asyncclass does not accept arguments or exclusion"));
+            }
+            if matches!(attribute.name.as_str(), "$asyncfun" | "$asynclistener") {
+                return Err(attribute.position.error("use asyncclass on a class"));
+            }
+        }
         self.word("class")?;
         let position = self.position();
         let name = self.name()?;
@@ -2227,6 +2348,7 @@ impl Parser<'_> {
         self.classes.insert(
             name.clone(),
             ClassDefinition {
+                async_class,
                 id,
                 name: name.clone(),
                 fields: Vec::new(),
@@ -2315,7 +2437,9 @@ impl Parser<'_> {
                 .collect::<HashSet<_>>();
             let mut effective_decorators = decorators
                 .iter()
-                .filter(|decorator| !excluded.contains(decorator.name.as_str()))
+                .filter(|decorator| {
+                    decorator.name != "$asyncclass" && !excluded.contains(decorator.name.as_str())
+                })
                 .cloned()
                 .collect::<Vec<_>>();
             for decorator in method_decorators
@@ -2366,9 +2490,10 @@ impl Parser<'_> {
             }
             let function = self.function_owned(Some((name.clone(), id)), &effective_decorators)?;
             methods.push(ClassMethod {
+                listener: function.async_kind == AsyncKind::Listener,
                 name: method_name,
                 function: function.name.clone(),
-                public,
+                public: public || function.async_kind == AsyncKind::Listener,
             });
             functions.push(function);
         }
@@ -2532,6 +2657,7 @@ pub fn parse_modules_with_report(
     report: &super::diagnostics::DiagnosticReport,
 ) -> Result<Program, String> {
     for (module, source) in [
+        ("std/async", include_str!("../stdlib/async.ad")),
         ("std/io", include_str!("../stdlib/io.ad")),
         ("std/math", include_str!("../stdlib/math.ad")),
         ("std/lists", include_str!("../stdlib/lists.ad")),
@@ -2551,7 +2677,7 @@ pub fn parse_modules_with_report(
     let mut token_files = Vec::new();
     let mut exports = HashMap::new();
     for (module_index, (module, source)) in files.iter().enumerate() {
-        let mut tokens = lex(source)?;
+        let mut tokens = super::async_syntax::rewrite(lex(source)?)?;
         for (_, position) in &mut tokens {
             position.module = module_index;
         }
@@ -2777,14 +2903,17 @@ pub fn parse_modules_with_report(
                 let reference = match kind {
                     ExportKind::Function => {
                         matches!(next, Some(Token::Symbol('(') | Token::Symbol('<')))
+                            || (matches!(next, Some(Token::Symbol(')')))
+                                && index >= 2
+                                && tokens[index - 2].0.is_word("$async_spawn"))
                     }
                     ExportKind::Enum => {
                         matches!(next, Some(Token::Symbol('.')))
-                            || matches!(previous, Some(Token::Symbol(':')))
+                            || matches!(previous, Some(Token::Symbol(':') | Token::Symbol('[')))
                     }
                     ExportKind::Class => {
                         matches!(next, Some(Token::Symbol('(') | Token::Symbol('<')))
-                            || matches!(previous, Some(Token::Symbol(':')))
+                            || matches!(previous, Some(Token::Symbol(':') | Token::Symbol('[')))
                     }
                     ExportKind::TypeAlias => {
                         matches!(
@@ -2796,7 +2925,7 @@ pub fn parse_modules_with_report(
                     }
                     ExportKind::Trait => {
                         matches!(previous, Some(Token::Word(word)) if word == "implements")
-                            || matches!(previous, Some(Token::Symbol(':')))
+                            || matches!(previous, Some(Token::Symbol(':') | Token::Symbol('[')))
                             || (matches!(previous, Some(Token::Symbol(',')))
                                 && tokens[..index]
                                     .iter()
@@ -2835,7 +2964,7 @@ pub fn parse_modules_with_report(
 #[cfg(test)]
 pub fn parse(source: &str) -> Result<Program, String> {
     parse_tokens(
-        lex(source)?,
+        super::async_syntax::rewrite(lex(source)?)?,
         false,
         &[(String::new(), source.to_owned())],
         &Default::default(),
@@ -3136,6 +3265,12 @@ fn validate_expr(expr: &Expr, signatures: &HashMap<String, (usize, usize)>) -> R
     }
 }
 fn validate_call(call: &Call, signatures: &HashMap<String, (usize, usize)>) -> Result<(), String> {
+    if call.name.starts_with("$async_") {
+        for argument in &call.arguments {
+            validate_expr(argument, signatures)?;
+        }
+        return Ok(());
+    }
     let builtin = (call.name == "input").then_some((0, 1)).or_else(|| {
         adamantium_types::collections::CollectionOperation::builtin(&call.name)
             .map(|op| (op.arguments(), op.arguments()))
