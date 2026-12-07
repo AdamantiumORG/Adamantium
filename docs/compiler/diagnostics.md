@@ -96,6 +96,7 @@ UI `.diagnostics` snapshot or an API assertion and document it here.
 | `E111` | Missing statement semicolon |
 | `E112` | Unexpected statement semicolon |
 | `E113` | Missing variable name before `=` |
+| `E114` | Foreign declaration or syntax pattern with an Adamantium learning hint |
 | `E200` | Legacy name/access resolution failure |
 | `E201` | Undefined variable |
 | `E202` | Duplicate variable declaration in the same scope |
@@ -207,3 +208,54 @@ secondary labels need a file-aware label model. There is no JSON CLI format or
 on-disk automatic-fix command; structured diagnostics and in-memory fixes are
 available through the APIs above. Type aliases, access checks, and generics
 keep their existing validation rules and do not receive speculative fixes.
+
+## Foreign language suggestions
+
+The shared frontend recognizes unambiguous foreign declaration patterns and
+reports `E114`, with a source-spanned, review-required suggested edit. Existing
+errors at the same location are enriched rather than duplicated. These hints do
+not add grammar or compatibility modes. The existing diagnostic renderer handles
+carets, source lines, and red/green diff previews (when colors are enabled).
+
+| Origin | Recognized pattern | Adamantium hint |
+| --- | --- | --- |
+| Rust | `let name = ...`, `let mut name = ...`, `fn name(...)` | `var`, `var` (changeable by default), `fun` |
+| Python | `def name(...)` | `fun` (signature and body still require review) |
+| Java | `public` / `private` before `class`, `fun`, or `var` | `pub` / `priv` |
+| JavaScript, TypeScript | `let name = ...`, `const name = ...`, `function name(...)` | `var`, `var static`, `fun` |
+| Go | `func name(...)`, `name := ...` | `fun`, `var name = ...` |
+| C++ | `auto name = ...` | `var` |
+| Lua | `local name = ...`, `function name(...)`, `local function name(...)` | `var`, `fun` (private by default) |
+| Zig | `const name = ...`, `fn name(...)`, `pub fn name(...)` | `var static`, `fun`, `pub fun` |
+| Rust | `println!("plain text");` | `print.newline("plain text");` |
+
+Detection uses lexer tokens at declaration boundaries, so strings, comments,
+member names, calls, and ordinary identifier uses are not matched. Recognized
+foreign words remain legal identifiers wherever the language already permits
+them. Rust printing hints exclude formatting, captures, escape sequences, and
+multiple arguments. Lexical errors take precedence over these optional hints.
+
+Every edit has `MaybeIncorrect` applicability and is excluded from automatic
+machine-applicable fixes. Changing a declaration keyword does not translate its
+parameters, body, lifetime, ownership, or collection behavior.
+
+Hints are enabled by default. In `settings.toml` or `Adamantium.toml`, configure:
+
+```toml
+[diagnostics]
+foreign_language_suggestions = false
+```
+
+This controls project builds and `check`. Library callers can use
+`frontend_diagnostics_with_options` with `FrontendOptions` to disable hints.
+The ordinary parser and semantic checks still reject foreign syntax.
+
+The language inventories and token context checks live in
+`crates/adamantium-compiler/src/foreign_languages.rs`. Add rules there, together
+with positive and false-positive regression cases. Do not map words already
+accepted by Adamantium (`class`, `self`, `static`, `None`, `enum`, `implements`,
+`async`, and `await`), or rewrite unresolved values/calls without scope evidence.
+List `append`/`push` rewrites are intentionally absent: Adamantium Lists do not
+provide either operation. Similarly, foreign collection constructors, interfaces,
+inheritance, `void`, optional constructors, concurrency, error handling, and
+compile-time constructs have no verified behavior-preserving token substitution.

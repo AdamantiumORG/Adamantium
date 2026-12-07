@@ -1,3 +1,5 @@
+mod foreign_languages;
+
 pub fn pipeline_layers() -> &'static [&'static str] {
     &[
         "lexer",
@@ -18,7 +20,7 @@ pub fn architecture_smoke_test(
     source: &str,
 ) -> Result<String, Vec<adamantium_diagnostics::Diagnostic>> {
     let lexed = adamantium_lexer::lex_recovering(source);
-    let diagnostics = frontend_diagnostics_from_lexed(source, &lexed);
+    let diagnostics = frontend_diagnostics_from_lexed(source, &lexed, FrontendOptions::default());
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
@@ -55,16 +57,38 @@ pub fn architecture_smoke_test(
     Ok(assembly)
 }
 
-/// Runs the recovery-capable lexical and grammar checks used before the mature
-/// semantic frontend. Every independent error is returned in source order.
+/// Controls optional learning hints without changing the language grammar.
+#[derive(Clone, Copy, Debug)]
+pub struct FrontendOptions {
+    pub foreign_language_suggestions: bool,
+}
+
+impl Default for FrontendOptions {
+    fn default() -> Self {
+        Self {
+            foreign_language_suggestions: true,
+        }
+    }
+}
+
+/// Runs recovery-capable lexical and grammar checks before the semantic frontend.
+/// Independent errors, including foreign declaration hints, are in source order.
 pub fn frontend_diagnostics(source: &str) -> Vec<adamantium_diagnostics::Diagnostic> {
+    frontend_diagnostics_with_options(source, FrontendOptions::default())
+}
+
+pub fn frontend_diagnostics_with_options(
+    source: &str,
+    options: FrontendOptions,
+) -> Vec<adamantium_diagnostics::Diagnostic> {
     let lexed = adamantium_lexer::lex_recovering(source);
-    frontend_diagnostics_from_lexed(source, &lexed)
+    frontend_diagnostics_from_lexed(source, &lexed, options)
 }
 
 fn frontend_diagnostics_from_lexed(
     source: &str,
     lexed: &adamantium_lexer::LexOutput,
+    options: FrontendOptions,
 ) -> Vec<adamantium_diagnostics::Diagnostic> {
     if !lexed.errors.is_empty() {
         return lexed
@@ -95,10 +119,14 @@ fn frontend_diagnostics_from_lexed(
             token.kind == adamantium_lexer::TokenKind::LineComment
                 && token.span.end as usize == source.len()
         });
-    errors
+    let mut diagnostics = errors
         .into_iter()
         .map(|error| parser_diagnostic(source, error, ends_in_comment))
-        .collect()
+        .collect();
+    if options.foreign_language_suggestions {
+        foreign_languages::enrich(source, &lexed.tokens, &mut diagnostics);
+    }
+    diagnostics
 }
 
 fn parser_diagnostic(

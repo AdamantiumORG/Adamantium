@@ -545,3 +545,65 @@ fn configured_profiles_apply_analysis_before_emission_and_preserve_checked_offse
         assert!(!String::from_utf8_lossy(&output.stderr).contains("unsafe code"));
     }
 }
+
+#[test]
+fn foreign_language_suggestions_can_be_disabled() {
+    let project = Project::new();
+    fs::write(
+        project.0.join("code/main.ad"),
+        "fun main(){ let count = 1; }",
+    )
+    .unwrap();
+    project.config("[diagnostics]\nforeign_language_suggestions=true\n");
+    let enabled = project.build(&[]);
+    assert!(!enabled.status.success());
+    assert!(String::from_utf8_lossy(&enabled.stderr).contains("E114"));
+    project.config("[diagnostics]\nforeign_language_suggestions=false\n");
+    let disabled = project.build(&[]);
+    assert!(!disabled.status.success());
+    let stderr = String::from_utf8_lossy(&disabled.stderr);
+    assert!(!stderr.contains("E114"), "{stderr}");
+    assert!(!stderr.contains("configuration:"), "{stderr}");
+}
+
+#[test]
+fn check_honors_foreign_language_configuration() {
+    let project = Project::new();
+    fs::write(
+        project.0.join("code/main.ad"),
+        "fun main(){ let count = 1; }",
+    )
+    .unwrap();
+    project.config("[diagnostics]\nforeign_language_suggestions=false\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+        .arg("check")
+        .arg(&project.0)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(!stderr.contains("E114"), "{stderr}");
+}
+
+#[test]
+fn reading_hint_configuration_does_not_enable_build_only_analysis_in_check() {
+    let project = Project::new();
+    fs::write(
+        project.0.join("code/main.ad"),
+        "fun main(){ var items=List[1,2]; items=List[3,4]; }",
+    )
+    .unwrap();
+    project.config(
+        "[dev]\non-memory-leak='abort'\n[diagnostics]\nforeign_language_suggestions=false\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+        .arg("check")
+        .arg(&project.0)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

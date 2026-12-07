@@ -429,6 +429,7 @@ impl Config {
                     "coverage",
                     "emit",
                     "warnings",
+                    "foreign_language_suggestions",
                     "save-temps",
                 ],
             ),
@@ -708,8 +709,19 @@ fn validate_values(values: &toml::Table) -> Result<(), String> {
                     return Err(invalid());
                 }
             }
-            "inlining" | "peephole" | "debug" | "strip" | "incremental" | "timings" | "relro"
-            | "immediate-binding" | "nx" | "dead-sections" | "static" | "dynamic" => {
+            "inlining"
+            | "peephole"
+            | "debug"
+            | "strip"
+            | "incremental"
+            | "timings"
+            | "relro"
+            | "immediate-binding"
+            | "nx"
+            | "dead-sections"
+            | "static"
+            | "dynamic"
+            | "foreign_language_suggestions" => {
                 if value.as_bool().is_none() {
                     return Err(invalid());
                 }

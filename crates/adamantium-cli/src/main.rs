@@ -835,7 +835,8 @@ fn test_program(
     tests_source: &str,
     test: &TestDefinition,
 ) -> Result<(PathBuf, String, typed::Program), String> {
-    let (root, project_name, mut sources, bindings, professional) = project_sources(root)?;
+    let options = load_frontend_options(root, None)?;
+    let (root, project_name, mut sources, bindings, professional) = project_sources(root, options)?;
     let main = sources
         .iter_mut()
         .find(|(module, _)| module.is_empty())
@@ -846,7 +847,7 @@ fn test_program(
         "\nfun __adamantium_test_entry() result:None {{ {}(); }}\n",
         test.name
     ));
-    let program = analyze_sources(&root, &sources, bindings, professional)?;
+    let program = analyze_sources(&root, &sources, bindings, professional, options)?;
     Ok((root, project_name, program))
 }
 
@@ -1918,12 +1919,17 @@ fn analyze_configured(
     root: &Path,
     config: Option<&build_config::Config>,
 ) -> Result<(PathBuf, String, typed::Program), String> {
-    let (root, name, sources, bindings, professional) = project_sources(root)?;
-    let statements = analyze_sources_configured(&root, &sources, bindings, professional, config)?;
+    let options = load_frontend_options(root, config)?;
+    let (root, name, sources, bindings, professional) = project_sources(root, options)?;
+    let statements =
+        analyze_sources_configured(&root, &sources, bindings, professional, config, options)?;
     Ok((root, name, statements))
 }
 
-fn project_sources(root: &Path) -> Result<ProjectSources, String> {
+fn project_sources(
+    root: &Path,
+    options: adamantium_compiler::FrontendOptions,
+) -> Result<ProjectSources, String> {
     let requested_root = root;
     let root = requested_root
         .canonicalize()
@@ -1948,7 +1954,7 @@ fn project_sources(root: &Path) -> Result<ProjectSources, String> {
         .filter(|package| package.version == "local")
         .map(|package| package.name.as_str())
         .collect::<std::collections::HashSet<_>>();
-    let mut sources = load_modules(&root.join("code"), &local_package_names)?;
+    let mut sources = load_modules(&root.join("code"), &local_package_names, options)?;
     if manifest.professional {
         for (module, source) in &sources {
             syntax::validate_professional(source).map_err(|error| {
@@ -2011,8 +2017,9 @@ fn analyze_sources(
     sources: &[(String, String)],
     bindings: Vec<packages::Binding>,
     professional: bool,
+    options: adamantium_compiler::FrontendOptions,
 ) -> Result<typed::Program, String> {
-    analyze_sources_configured(root, sources, bindings, professional, None)
+    analyze_sources_configured(root, sources, bindings, professional, None, options)
 }
 
 fn analyze_sources_configured(
@@ -2021,6 +2028,7 @@ fn analyze_sources_configured(
     bindings: Vec<packages::Binding>,
     professional: bool,
     config: Option<&build_config::Config>,
+    options: adamantium_compiler::FrontendOptions,
 ) -> Result<typed::Program, String> {
     let source_path = root.join("code/main.ad");
     let mut frontend_errors = Vec::new();
@@ -2031,7 +2039,7 @@ fn analyze_sources_configured(
             root.join("code").join(module).with_extension("ad")
         };
         frontend_errors.extend(diagnostics::render_diagnostics(
-            &adamantium_compiler::frontend_diagnostics(source),
+            &adamantium_compiler::frontend_diagnostics_with_options(source, options),
             &path,
             source,
         ));
@@ -2142,12 +2150,36 @@ fn analyze_sources_configured(
     Ok(statements)
 }
 
+fn load_frontend_options(
+    root: &Path,
+    config: Option<&build_config::Config>,
+) -> Result<adamantium_compiler::FrontendOptions, String> {
+    match config {
+        Some(config) => Ok(frontend_options(config)),
+        None => {
+            let config = build_config::Config::load(root, &build_config::Overrides::default())?;
+            Ok(frontend_options(&config))
+        }
+    }
+}
+
+fn frontend_options(config: &build_config::Config) -> adamantium_compiler::FrontendOptions {
+    adamantium_compiler::FrontendOptions {
+        foreign_language_suggestions: config
+            .values
+            .get("foreign_language_suggestions")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(true),
+    }
+}
+
 fn load_modules(
     code: &Path,
     local_packages: &std::collections::HashSet<&str>,
+    options: adamantium_compiler::FrontendOptions,
 ) -> Result<Vec<(String, String)>, String> {
     adamantium_project::load_modules_with_paths(code, |path, source| {
-        let diagnostics = adamantium_compiler::frontend_diagnostics(source);
+        let diagnostics = adamantium_compiler::frontend_diagnostics_with_options(source, options);
         if !diagnostics.is_empty() {
             return Err(diagnostics::multiple_errors(
                 diagnostics::render_diagnostics(&diagnostics, path, source),
