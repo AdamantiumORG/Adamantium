@@ -314,7 +314,7 @@ pub fn warning_reports(program: &Program) -> Vec<Warning> {
                         visit_statement(statement, &mut declared, &mut reads, &mut calls);
                     }
                 }
-                Statement::For(slot, start, end, body) => {
+                Statement::For(slot, start, end, body, _) => {
                     declared.insert(*slot);
                     visit(start, &mut reads, &mut calls);
                     visit(end, &mut reads, &mut calls);
@@ -519,7 +519,7 @@ fn visit_statement(
                 visit_statement(s, declared, reads, calls);
             }
         }
-        Statement::For(slot, start, end, body) => {
+        Statement::For(slot, start, end, body, _) => {
             declared.insert(*slot);
             visit(start, reads, calls);
             visit(end, reads, calls);
@@ -586,7 +586,7 @@ fn deprecated_alias_warnings(statement: &Statement, warnings: &mut Vec<Warning>)
         Statement::While(_, body)
         | Statement::Until(_, body)
         | Statement::Loop(body)
-        | Statement::For(_, _, _, body)
+        | Statement::For(_, _, _, body, _)
         | Statement::ForEach(_, _, body) => {
             for statement in body {
                 deprecated_alias_warnings(statement, warnings);

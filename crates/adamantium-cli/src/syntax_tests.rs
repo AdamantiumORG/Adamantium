@@ -1068,7 +1068,7 @@ fn loop_iterators_may_shadow_parent_variables() {
     )
     .unwrap();
     let statements = &program.functions[0].statements;
-    let Statement::For(slot, _, _, body) = &statements[1] else {
+    let Statement::For(slot, _, _, body, _) = &statements[1] else {
         panic!("for statement expected");
     };
     assert_eq!(*slot, 1);
@@ -1310,7 +1310,7 @@ fn without_expression_locations(mut program: Program) -> Program {
                     statements(body);
                 }
                 Statement::Loop(body) => statements(body),
-                Statement::For(_, a, b, body) => {
+                Statement::For(_, a, b, body, _) => {
                     expression(a);
                     expression(b);
                     statements(body);

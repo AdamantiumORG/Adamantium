@@ -8,7 +8,8 @@ pub(super) fn unroll(function: &mut Function) {
 fn unroll_block(block: &mut Vec<Instruction>, budget: &mut usize) {
     let mut output = Vec::with_capacity(block.len());
     for mut statement in std::mem::take(block) {
-        if let Instruction::For(slot, start, end, body) = &statement
+        if let Instruction::For(slot, start, end, body, adamantium_ir::typed::RangeEnd::Exclusive) =
+            &statement
             && let Some(expanded) = expand(*slot, start, end, body, budget)
         {
             output.extend(expanded);
@@ -22,7 +23,7 @@ fn unroll_block(block: &mut Vec<Instruction>, budget: &mut usize) {
             Instruction::While(_, body)
             | Instruction::Until(_, body)
             | Instruction::Loop(body)
-            | Instruction::For(_, _, _, body)
+            | Instruction::For(_, _, _, body, _)
             | Instruction::ForEach(_, _, body) => unroll_block(body, budget),
             Instruction::Match(_, arms, fallback) => {
                 for (_, body) in arms {

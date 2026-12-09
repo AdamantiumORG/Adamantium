@@ -245,7 +245,7 @@ fn conditions_mut(block: &mut [Instruction], visit: &mut impl FnMut(&mut Express
                 conditions_mut(body, visit);
             }
             Instruction::Loop(body)
-            | Instruction::For(_, _, _, body)
+            | Instruction::For(_, _, _, body, _)
             | Instruction::ForEach(_, _, body) => conditions_mut(body, visit),
             Instruction::Match(_, arms, fallback) => {
                 for (_, body) in arms {

@@ -116,7 +116,7 @@ fn escapes(body: &[Statement], excluded: &mut HashSet<usize>) {
                 excluded.extend(diagnostics::expression_slots(condition));
                 escapes(body, excluded);
             }
-            Statement::For(_, start, end, body) => {
+            Statement::For(_, start, end, body, _) => {
                 excluded.extend(diagnostics::expression_slots(start));
                 excluded.extend(diagnostics::expression_slots(end));
                 escapes(body, excluded);
@@ -245,7 +245,7 @@ impl Pass<'_> {
                 Statement::While(_, body)
                 | Statement::Until(_, body)
                 | Statement::Loop(body)
-                | Statement::For(_, _, _, body)
+                | Statement::For(_, _, _, body, _)
                 | Statement::ForEach(_, _, body) => {
                     let iterations = iterations(statement);
                     if matches!(iterations, Iterations::Empty) {
@@ -340,12 +340,16 @@ fn iterations(statement: &Statement) -> Iterations {
                 _ => Unknown,
             }
         }
-        Statement::For(_, start, end, _) => match (start.unspanned(), end.unspanned()) {
-            (Expr::Integer(start), Expr::Integer(end)) => match end.saturating_sub(*start) {
-                count if count <= 0 => Empty,
-                1 => Once,
-                _ => Repeated,
-            },
+        Statement::For(_, start, end, _, endpoint) => match (start.unspanned(), end.unspanned()) {
+            (Expr::Integer(start), Expr::Integer(end)) => {
+                match end.saturating_sub(*start).saturating_add(i128::from(
+                    *endpoint == adamantium_ir::typed::RangeEnd::Inclusive,
+                )) {
+                    count if count <= 0 => Empty,
+                    1 => Once,
+                    _ => Repeated,
+                }
+            }
             _ => Unknown,
         },
         Statement::ForEach(_, value, _) => match value.unspanned() {

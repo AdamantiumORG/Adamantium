@@ -92,6 +92,23 @@ fn collection_reclaims_dead_payloads_and_preserves_reachable_aliases() {
     );
     unsafe { clear_optional_storage() };
     // Repeated temporary conversions release their payload on every collection.
+    assert!(!adamantium_types::optional_collection_due());
+    for _ in 0..255 {
+        adamantium_types::managed_string(b"temporary".to_vec().into_boxed_slice());
+    }
+    assert!(!adamantium_types::optional_collection_due());
+    adamantium_types::managed_object(vec![Value::default()].into_boxed_slice());
+    assert!(adamantium_types::optional_collection_due());
+    // SAFETY: all temporary allocations are dead, with no concurrent access.
+    unsafe { collect_optional_storage(&[]) };
+    assert!(!adamantium_types::optional_collection_due());
+    for _ in 0..256 {
+        adamantium_types::managed_resource(42u32);
+    }
+    assert!(adamantium_types::optional_collection_due());
+    // SAFETY: no live managed values or worker threads remain.
+    unsafe { clear_optional_storage() };
+    assert!(!adamantium_types::optional_collection_due());
     for _ in 0..1000 {
         FREED.store(0, Ordering::Relaxed);
         let value = convert(

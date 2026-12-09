@@ -1,0 +1,7 @@
+fun main() {
+    var count = 0;
+    for _i in 0..1000000 {
+        count = count + 1;
+    }
+    print.newline(count);
+}

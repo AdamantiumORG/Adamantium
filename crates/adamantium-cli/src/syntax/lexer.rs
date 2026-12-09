@@ -63,19 +63,13 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
             Token::Word(word)
         } else if c.is_ascii_digit() {
             let mut number = c.to_string();
-            while chars.peek().is_some_and(char::is_ascii_digit) {
-                number.push(chars.next().unwrap());
-                column += 1;
-            }
+            number_digits(&mut chars, &mut number, &mut column, position)?;
             if chars.peek() == Some(&'.')
                 && chars.clone().nth(1).is_some_and(|c| c.is_ascii_digit())
             {
                 number.push(chars.next().unwrap());
                 column += 1;
-                while chars.peek().is_some_and(char::is_ascii_digit) {
-                    number.push(chars.next().unwrap());
-                    column += 1;
-                }
+                number_digits(&mut chars, &mut number, &mut column, position)?;
             }
             if chars.peek().is_some_and(|c| *c == 'e' || *c == 'E') {
                 number.push(chars.next().unwrap());
@@ -87,10 +81,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
                 if !chars.peek().is_some_and(char::is_ascii_digit) {
                     return Err(position.error("expected exponent digits"));
                 }
-                while chars.peek().is_some_and(char::is_ascii_digit) {
-                    number.push(chars.next().unwrap());
-                    column += 1;
-                }
+                number_digits(&mut chars, &mut number, &mut column, position)?;
             }
             Token::Number(number)
         } else if c == '"' {
@@ -140,6 +131,31 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
         },
     ));
     Ok(tokens)
+}
+
+fn number_digits(
+    chars: &mut SourceCursor<'_>,
+    number: &mut String,
+    column: &mut usize,
+    position: Position,
+) -> Result<(), String> {
+    while chars
+        .peek()
+        .is_some_and(|c| c.is_ascii_digit() || *c == '_')
+    {
+        let character = chars.next().unwrap();
+        *column += 1;
+        if character == '_' {
+            if !number.ends_with(|c: char| c.is_ascii_digit())
+                || !chars.peek().is_some_and(char::is_ascii_digit)
+            {
+                return Err(position.error("numeric separators must occur between digits"));
+            }
+        } else {
+            number.push(character);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]

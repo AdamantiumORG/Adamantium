@@ -2,6 +2,25 @@
 
 Adamantium supports `if`, `match`, `for`, `while`, `until`, `loop`, `break`, `continue`, `return`, and `exit`.
 
+## Integer ranges
+
+```adamantium
+for i in 0..10 { print.newline(i); }   // 0 through 9
+for i in 0..=10 { print.newline(i); }  // 0 through 10
+```
+
+Bounds must have the same integer type. They are evaluated once, from left to
+right. Ranges count upward; a start greater than the end produces no iterations.
+Equal bounds produce no iterations for `..` and one iteration for `..=`.
+Inclusive ranges can end at the integer type's maximum without overflowing.
+Range iteration uses scalar state and does not allocate a collection.
+
+The loop binding belongs to the body scope, can shadow an outer binding, and is
+unavailable after the loop. Loops can nest. `break` exits the innermost loop;
+`continue` performs its increment and then tests whether another iteration is
+needed. At an inclusive upper bound, `continue` finishes the loop without an
+increment. Existing List iteration (`for item in items`) remains supported.
+
 ## Truthiness and presence
 
 `if`, `while`, and `until` accept values directly. Only `false`, `None`, and

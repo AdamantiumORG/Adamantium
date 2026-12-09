@@ -7,3 +7,4 @@
 /packages/
 /benchmarks/*/target/
 /benchmarks/*/*/target/
+/benchmarks/language-comparison/counting/adamantium/target/

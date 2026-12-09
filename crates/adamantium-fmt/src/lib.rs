@@ -142,20 +142,31 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                 }
                 j
             } else if c.is_ascii_digit() {
-                let mut j = i;
-                loop {
-                    j += 1;
-                    if !chars.get(j).is_some_and(|(_, cc)| cc.is_ascii_digit()) {
-                        break;
+                let digits = |mut j: usize| -> Result<usize, String> {
+                    while let Some(&(_, character)) = chars.get(j) {
+                        if character.is_ascii_digit() {
+                            j += 1;
+                        } else if character == '_' {
+                            if j == 0
+                                || !chars[j - 1].1.is_ascii_digit()
+                                || !chars.get(j + 1).is_some_and(|(_, c)| c.is_ascii_digit())
+                            {
+                                return Err(format!(
+                                    "{position} numeric separators must occur between digits"
+                                ));
+                            }
+                            j += 1;
+                        } else {
+                            break;
+                        }
                     }
-                }
+                    Ok(j)
+                };
+                let mut j = digits(i)?;
                 if chars.get(j).is_some_and(|(_, cc)| *cc == '.')
                     && chars.get(j + 1).is_some_and(|(_, cc)| cc.is_ascii_digit())
                 {
-                    j += 2;
-                    while chars.get(j).is_some_and(|(_, cc)| cc.is_ascii_digit()) {
-                        j += 1;
-                    }
+                    j = digits(j + 1)?;
                 }
                 if chars.get(j).is_some_and(|(_, cc)| *cc == 'e' || *cc == 'E') {
                     j += 1;
@@ -165,9 +176,7 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                     if !chars.get(j).is_some_and(|(_, cc)| cc.is_ascii_digit()) {
                         return Err(format!("{position} expected exponent digits"));
                     }
-                    while chars.get(j).is_some_and(|(_, cc)| cc.is_ascii_digit()) {
-                        j += 1;
-                    }
+                    j = digits(j)?;
                 }
                 j
             } else if c == '"' {

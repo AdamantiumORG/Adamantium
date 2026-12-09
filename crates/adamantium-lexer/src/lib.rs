@@ -409,15 +409,11 @@ impl<'src> Lexer<'src> {
 
     fn number(&mut self, span: Span) -> Result<TokenKind, LexError> {
         let mut float = false;
-        while self.peek().is_some_and(|value| value.is_ascii_digit()) {
-            self.advance();
-        }
+        self.number_digits(span)?;
         if self.peek() == Some('.') && self.peek_next().is_some_and(|next| next.is_ascii_digit()) {
             float = true;
             self.advance();
-            while self.peek().is_some_and(|value| value.is_ascii_digit()) {
-                self.advance();
-            }
+            self.number_digits(span)?;
         }
         if self.peek() == Some('.') && self.peek_next().is_some_and(|next| next.is_ascii_digit()) {
             self.advance();
@@ -440,9 +436,7 @@ impl<'src> Lexer<'src> {
             if !self.peek().is_some_and(|next| next.is_ascii_digit()) {
                 return Err(self.number_error(span, "expected exponent digits"));
             }
-            while self.peek().is_some_and(|value| value.is_ascii_digit()) {
-                self.advance();
-            }
+            self.number_digits(span)?;
         }
         if self.peek() == Some(':') {
             self.advance();
@@ -476,6 +470,27 @@ impl<'src> Lexer<'src> {
         } else {
             TokenKind::IntLiteral
         })
+    }
+
+    fn number_digits(&mut self, span: Span) -> Result<(), LexError> {
+        let mut previous_digit = false;
+        while let Some(character) = self.peek() {
+            if character.is_ascii_digit() {
+                self.advance();
+                previous_digit = true;
+            } else if character == '_' {
+                self.advance();
+                if !previous_digit || !self.peek().is_some_and(|next| next.is_ascii_digit()) {
+                    return Err(
+                        self.number_error(span, "numeric separators must occur between digits")
+                    );
+                }
+                previous_digit = false;
+            } else {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn number_error(&self, mut span: Span, message: &str) -> LexError {

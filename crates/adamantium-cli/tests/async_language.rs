@@ -98,6 +98,50 @@ fn backends() -> Vec<&'static str> {
 }
 
 #[test]
+fn async_ranges_include_maxima_and_preserve_nested_control_flow() {
+    let project = Project::new(
+        r#"
+use std/[async, asyncfun];
+#[asyncfun]
+fun ranges() result:int {
+    var total=0;
+    for i in 0..=2 {
+        for j in 0..=2 {
+            if j==1 { continue; }
+            if i==2 { break; }
+            total=total+i+j;
+        }
+    }
+    for i in (255:u8)..=(255:u8) { total=total+1; continue; }
+    for i in 2..=1 { total=total+100; }
+    result=total;
+}
+#[asyncfun]
+fun exclusive_alias() result:int {
+    var total=0;
+    for i in 0..3 {
+        var base=0;
+        var alias=base.as_variable;
+        alias.reattach(i);
+        alias=2;
+        total=total+1;
+    }
+    result=total;
+}
+fun main() {
+    print.newline(async.await(exclusive_alias()));
+    print.newline(async.await(ranges()));
+}
+"#,
+    );
+    for backend in backends() {
+        for level in ["-O0", "-O2", "-O3"] {
+            assert_eq!(project.run(backend, level), "3\n7\n");
+        }
+    }
+}
+
+#[test]
 fn tasks_are_dormant_return_values_and_suspend_on_both_backends() {
     let project = Project::new(
         r#"

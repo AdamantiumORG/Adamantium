@@ -452,19 +452,31 @@ fn block<'a>(
                     }
                     Control::Next
                 }
-                Statement::For(slot, start, end, body) => {
+                Statement::For(slot, start, end, body, endpoint) => {
                     let start_value = expression(program, start, frame).await?.scalar()?;
                     let end = expression(program, end, frame).await?.scalar()?;
                     frame.locals[*slot] = Owned::Scalar(start.ty, start_value);
                     loop {
                         let current = frame.locals[*slot].scalar()?;
-                        if current.integer(start.ty) >= end.integer(start.ty) {
+                        let inclusive = *endpoint == adamantium_ir::typed::RangeEnd::Inclusive;
+                        if current.integer(start.ty) > end.integer(start.ty)
+                            || (!inclusive && current.integer(start.ty) == end.integer(start.ty))
+                        {
                             break;
                         }
                         match block(program, body, frame).await? {
                             Control::Break => break,
                             Control::Return => return Ok(Control::Return),
                             _ => {}
+                        }
+                        // Exclusive async ranges retain their pre-body induction snapshot.
+                        let current = if inclusive {
+                            frame.locals[*slot].scalar()?
+                        } else {
+                            current
+                        };
+                        if inclusive && current.integer(start.ty) >= end.integer(start.ty) {
+                            break;
                         }
                         let next = types::operation(
                             0,

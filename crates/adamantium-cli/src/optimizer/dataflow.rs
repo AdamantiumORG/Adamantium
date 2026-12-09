@@ -90,7 +90,7 @@ fn number_block(block: &mut [Instruction]) {
             Instruction::While(_, body)
             | Instruction::Until(_, body)
             | Instruction::Loop(body)
-            | Instruction::For(_, _, _, body)
+            | Instruction::For(_, _, _, body, _)
             | Instruction::ForEach(_, _, body) => {
                 number_block(body);
                 values.clear();
@@ -161,7 +161,7 @@ fn eliminate(
             Instruction::While(_, body)
             | Instruction::Until(_, body)
             | Instruction::Loop(body)
-            | Instruction::For(_, _, _, body)
+            | Instruction::For(_, _, _, body, _)
             | Instruction::ForEach(_, _, body) => {
                 // Every local may be carried by a back edge or observed on an
                 // early exit. This is a conservative liveness boundary.

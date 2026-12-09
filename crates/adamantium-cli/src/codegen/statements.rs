@@ -96,8 +96,8 @@ impl Generator {
                     self.conditional_loop(condition, body, function, true)
                 }
                 Instruction::Loop(body) => self.unconditional_loop(body, function),
-                Instruction::For(slot, start, end, body) => {
-                    self.range_loop(*slot, start, end, body, function)
+                Instruction::For(slot, start, end, body, endpoint) => {
+                    self.range_loop(*slot, start, end, body, function, *endpoint)
                 }
                 Instruction::ForEach(slot, collection, body) => {
                     self.collection_loop(*slot, collection, body, function)

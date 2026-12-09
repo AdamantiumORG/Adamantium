@@ -50,6 +50,13 @@ non-empty list literal infers one common element type. Empty lists and ambiguous
 expressions require an explicit type. Function parameters and named results do
 not infer their declared types.
 
+Numeric literals may contain underscores between adjacent digits, for example
+`1_000_000` or `65_535:u16`. Separators do not affect the value or inferred type.
+This applies to all supported integer widths and to digit groups in decimal
+fractions and exponents. Consecutive or trailing separators, and separators next
+to a decimal point, exponent marker, sign or type suffix, are rejected. Names
+beginning with an underscore remain identifiers.
+
 Implicit conversions do not silently change numeric families or widths.
 Explicit `value.as(Type)` conversions are checked by the compiler and checked
 again at runtime when the value can be outside the target range. `None` is

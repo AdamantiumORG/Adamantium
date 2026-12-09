@@ -12,12 +12,18 @@ done
 
 root="$(cd "$(dirname "$0")" && pwd)"
 repository="$(cd "$root/../.." && pwd)"
+workload="${2:-arithmetic}"
+case "$workload" in
+  arithmetic) expected=6 ;;
+  counting) root="$root/counting"; expected=1000000 ;;
+  *) echo "workload must be arithmetic or counting" >&2; exit 2 ;;
+esac
 output="$root/target"
 mkdir -p "$output"
 cd "$repository"
 
 cargo build --release --locked -p adamantium-cli
-adamantium="$repository/target/release/adamantium"
+adamantium="${ADAMANTIUM_COMPILER:-$repository/target/release/adamantium}"
 adamantium_project="$root/adamantium"
 adamantium_exe="$adamantium_project/target/LanguageComparison"
 c_exe="$output/comparison-c"
@@ -35,7 +41,8 @@ benchmark() {
   end="$(date +%s%N)"
   build_ns="$((end - start))"
   actual="$($executable)"
-  if [[ "$actual" != "6" ]]; then
+  actual="${actual//$'\r'/}"
+  if [[ "$actual" != "$expected" ]]; then
     echo "$language returned unexpected output '$actual'" >&2
     exit 1
   fi

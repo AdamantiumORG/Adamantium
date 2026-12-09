@@ -142,7 +142,13 @@ mod tests {
                 result: None,
                 types: vec![Type::I32],
                 parameter_names: vec![],
-                instructions: vec![Instruction::For(0, constant(0), constant(3), vec![])],
+                instructions: vec![Instruction::For(
+                    0,
+                    constant(0),
+                    constant(3),
+                    vec![],
+                    adamantium_ir::typed::RangeEnd::Exclusive,
+                )],
             }],
             class_sizes: vec![],
             classes: vec![],
@@ -151,6 +157,17 @@ mod tests {
         let assembly = assembly_entry(&program, "main", true);
         assert!(assembly.contains("jo ad_arithmetic_slow_"));
         assert!(assembly.contains("setl al"));
+    }
+
+    #[test]
+    fn optimized_remainder_uses_native_division_with_runtime_error_fallback() {
+        let source = "fun main(value:int) { print.newline(value%3); print.newline(value/3); }";
+        let parsed = crate::syntax::parse_modules(&[(String::new(), source.into())]).unwrap();
+        let program = crate::typed::check(&parsed).unwrap();
+        let assembly = assembly_entry(&program, "main", true);
+        assert!(assembly.contains("idiv ecx"));
+        assert!(assembly.contains("jz ad_arithmetic_slow_"));
+        assert!(!assembly_entry(&program, "main", false).contains("idiv ecx"));
     }
 
     #[test]

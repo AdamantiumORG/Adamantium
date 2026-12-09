@@ -27,6 +27,10 @@ impl Drop for Project {
 fn optimized_executables_preserve_values_errors_aliases_and_side_effects() {
     let cases: &[(&str, &[&str])] = &[
         (
+            "fun main(value:int) { print.newline(value%3); print.newline(value/3); print.newline(value%-1); var error=try { print.newline(value/-1); }; print.newline(error); var zero=try { print.newline(value/0); }; print.newline(zero); var remzero=try { print.newline(value%0); }; print.newline(remzero); }",
+            &["0", "-17", "17", "2147483647", "-2147483648"],
+        ),
+        (
             "fun main(value:int) { var a=value+1; var b=value+1; print.newline(a); print.newline(b); print.newline((value*2)+0); print.newline(value-1); }",
             &["0", "-12", "2147483647", "-2147483648", "1073741824"],
         ),

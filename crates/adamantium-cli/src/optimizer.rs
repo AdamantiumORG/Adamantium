@@ -359,7 +359,7 @@ fn optimize_statement(statement: &mut Instruction, constants: &mut HashMap<usize
             let mut inner = constants.clone();
             optimize_block(body, &mut inner);
         }
-        Instruction::For(slot, start, end, body) => {
+        Instruction::For(slot, start, end, body, _) => {
             optimize_expression(start, constants);
             optimize_expression(end, constants);
             analysis::loop_constants(None, body, constants);
@@ -808,6 +808,7 @@ mod tests {
                         value(1),
                         value(4),
                         vec![Instruction::Print(variable(0, Type::I32), true)],
+                        adamantium_ir::typed::RangeEnd::Exclusive,
                     ),
                     Instruction::Print(variable(0, Type::I32), true),
                 ],

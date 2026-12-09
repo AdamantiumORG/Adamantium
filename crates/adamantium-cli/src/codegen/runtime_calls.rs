@@ -221,6 +221,29 @@ impl Generator {
             // Overflow takes the original runtime path, preserving its error
             // value, try handling and diagnostics without duplicating semantics.
             Some(done)
+        } else if self.optimize
+            && ty == Type::I32
+            && from == ty
+            && matches!(operation, 3 | 13)
+            && operands.len() == 2
+        {
+            let slow = self.label("arithmetic_slow");
+            let divide = self.label("arithmetic_divide");
+            let done = self.label("arithmetic_done");
+            self.load(operands[0]);
+            self.emit(format!(
+                "    mov ecx, dword {}\n    test ecx, ecx\n    jz {slow}\n    cmp eax, -2147483648\n    jne {divide}\n    cmp ecx, -1\n    je {slow}\n{divide}:\n    cdq\n    idiv ecx",
+                memory(operands[1], 0)
+            ));
+            if operation == 13 {
+                self.emit("    mov eax, edx");
+            }
+            // The runtime uses i128 intermediates: MIN % -1 is zero, while
+            // MIN / -1 and zero divisors must keep the original error path.
+            self.emit(format!(
+                "    movsxd rax, eax\n    xor edx, edx\n    jmp {done}\n{slow}:"
+            ));
+            Some(done)
         } else {
             None
         };

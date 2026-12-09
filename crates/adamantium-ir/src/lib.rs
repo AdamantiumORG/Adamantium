@@ -114,6 +114,12 @@ pub mod typed {
 
     pub type MatchBranch<T, V> = (Expression<T, V>, Vec<Statement<T, V>>);
 
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum RangeEnd {
+        Exclusive,
+        Inclusive,
+    }
+
     #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub enum Statement<T, V> {
         Noop,
@@ -135,6 +141,7 @@ pub mod typed {
             Expression<T, V>,
             Expression<T, V>,
             Vec<Statement<T, V>>,
+            RangeEnd,
         ),
         ForEach(usize, Expression<T, V>, Vec<Statement<T, V>>),
         Match(

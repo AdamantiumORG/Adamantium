@@ -1879,9 +1879,14 @@ impl Parser<'_> {
                 let start = self.expression(0)?;
                 if self.take(Token::Symbol('.')) {
                     self.symbol('.')?;
+                    let endpoint = if self.take(Token::Symbol('=')) {
+                        adamantium_ir::typed::RangeEnd::Inclusive
+                    } else {
+                        adamantium_ir::typed::RangeEnd::Exclusive
+                    };
                     let end = self.expression(0)?;
                     let (slot, body) = self.iterator_block(name, name_position)?;
-                    Statement::For(slot, start, end, body)
+                    Statement::For(slot, start, end, body, endpoint)
                 } else {
                     let (slot, body) = self.iterator_block(name, name_position)?;
                     Statement::ForEach(slot, start, body)
@@ -3175,7 +3180,7 @@ fn parse_tokens(
                     validate_statement(statement, signatures)?;
                 }
             }
-            Statement::For(_, start, end, body) => {
+            Statement::For(_, start, end, body, _) => {
                 validate_expr(start, signatures)?;
                 validate_expr(end, signatures)?;
                 for statement in body {

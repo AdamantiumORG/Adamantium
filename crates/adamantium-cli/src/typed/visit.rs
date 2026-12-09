@@ -37,7 +37,7 @@ pub(crate) fn visit_block(block: &[Instruction], visitor: &mut impl Visitor) {
                 visit_block(body, visitor);
             }
             Instruction::Loop(body) => visit_block(body, visitor),
-            Instruction::For(_, a, b, body) => {
+            Instruction::For(_, a, b, body, _) => {
                 visit_expression(a, visitor);
                 visit_expression(b, visitor);
                 visit_block(body, visitor);

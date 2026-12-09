@@ -699,7 +699,7 @@ impl Generator<'_> {
                     self.line(format!("goto {start}; {end}:;"));
                     self.loops.pop();
                 }
-                Statement::For(slot, start, end, body) => {
+                Statement::For(slot, start, end, body, endpoint) => {
                     let initial = self.expression(start)?;
                     self.line(format!("s[{slot}]=s[{initial}];"));
                     let limit = self.expression(end)?;
@@ -708,10 +708,21 @@ impl Generator<'_> {
                     let done = self.label();
                     self.loops.push((increment.clone(), done.clone()));
                     self.line(format!("{condition}:; ad_gc_collect();"));
-                    let r = self.evaluate(9, start.ty, start.ty, &[*slot, limit], 0);
+                    let inclusive = *endpoint == adamantium_ir::typed::RangeEnd::Inclusive;
+                    let r = self.evaluate(
+                        if inclusive { 10 } else { 9 },
+                        start.ty,
+                        start.ty,
+                        &[*slot, limit],
+                        0,
+                    );
                     self.line(format!("if(!s[{r}].lo) goto {done};"));
                     self.statements(body, function)?;
                     self.line(format!("{increment}:;"));
+                    if inclusive {
+                        let r = self.evaluate(12, start.ty, start.ty, &[*slot, limit], 0);
+                        self.line(format!("if(s[{r}].lo) goto {done};"));
+                    }
                     let one = self.save("(V){1,0}");
                     let r = self.evaluate(0, start.ty, start.ty, &[*slot, one], 0);
                     self.line(format!("s[{slot}]=s[{r}]; goto {condition}; {done}:;"));

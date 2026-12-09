@@ -1,4 +1,7 @@
-param([ValidateRange(1, 10000)][int]$Iterations = 20)
+param(
+    [ValidateRange(1, 10000)][int]$Iterations = 20,
+    [ValidateSet("arithmetic", "counting")][string]$Workload = "arithmetic"
+)
 
 $ErrorActionPreference = "Stop"
 foreach ($tool in "cargo", "rustc", "clang") {
@@ -8,6 +11,11 @@ foreach ($tool in "cargo", "rustc", "clang") {
 }
 $root = $PSScriptRoot
 $repository = (Resolve-Path (Join-Path $root "../..")).Path
+$expected = "6"
+if ($Workload -eq "counting") {
+    $root = Join-Path $root "counting"
+    $expected = "1000000"
+}
 $output = Join-Path $root "target"
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 
@@ -16,6 +24,7 @@ try {
     cargo build --release --locked -p adamantium-cli
     if ($LASTEXITCODE -ne 0) { throw "could not build the Adamantium CLI" }
     $adamantium = Join-Path $repository "target/release/adamantium.exe"
+    if ($env:ADAMANTIUM_COMPILER) { $adamantium = $env:ADAMANTIUM_COMPILER }
     $adamantiumProject = Join-Path $root "adamantium"
     $adamantiumExe = Join-Path $adamantiumProject "target/LanguageComparison.exe"
     $cExe = Join-Path $output "comparison-c.exe"
@@ -34,7 +43,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "$($entry.Name) build failed" }
         $timer.Stop()
         $actual = (& $entry.Executable).Trim()
-        if ($actual -ne "6") { throw "$($entry.Name) returned unexpected output '$actual'" }
+        if ($actual -ne $expected) { throw "$($entry.Name) returned unexpected output '$actual'" }
 
         $run = [Diagnostics.Stopwatch]::StartNew()
         for ($index = 0; $index -lt $Iterations; ++$index) {

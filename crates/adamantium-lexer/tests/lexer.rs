@@ -662,3 +662,16 @@ fn unexpected_unicode_characters_are_consumed_without_skipping_valid_input() {
         );
     }
 }
+
+#[test]
+fn numeric_separators_stay_in_one_numeric_token() {
+    for source in ["1_000", "1_000_000", "1_000_000_000", "65_535:u16"] {
+        let tokens = lex(source).unwrap();
+        assert_eq!(tokens[0].kind, TokenKind::IntLiteral);
+        assert_eq!(token_text(source, &tokens[0]), source);
+        assert_eq!(tokens.len(), 2);
+    }
+    for source in ["1_", "1__0", "1_e3", "1_.0", "1e_3"] {
+        assert!(lex(source).is_err(), "{source}");
+    }
+}

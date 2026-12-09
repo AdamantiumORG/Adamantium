@@ -54,6 +54,7 @@ impl Generator {
         end_value: &Expression,
         body: &[Instruction],
         function: &Function,
+        endpoint: adamantium_ir::typed::RangeEnd,
     ) {
         self.expression(start_value);
         self.store(slot);
@@ -64,10 +65,22 @@ impl Generator {
         let end = self.label("loop_end");
         self.loop_stack.push((increment.clone(), end.clone()));
         self.emit(format!("{condition}:\n    call ad_gc_collect"));
-        self.evaluate(9, start_value.ty, start_value.ty, &[slot, end_slot]);
+        let inclusive = endpoint == adamantium_ir::typed::RangeEnd::Inclusive;
+        self.evaluate(
+            if inclusive { 10 } else { 9 },
+            start_value.ty,
+            start_value.ty,
+            &[slot, end_slot],
+        );
         self.emit(format!("    test rax, rax\n    jz {end}"));
         self.instructions(body, function);
-        self.emit(format!("{increment}:\n    mov rax, 1\n    xor edx, edx"));
+        self.emit(format!("{increment}:"));
+        if inclusive {
+            // Test before incrementing so an inclusive maximum never overflows.
+            self.evaluate(12, start_value.ty, start_value.ty, &[slot, end_slot]);
+            self.emit(format!("    test rax, rax\n    jnz {end}"));
+        }
+        self.emit("    mov rax, 1\n    xor edx, edx");
         let one = self.save();
         self.evaluate(0, start_value.ty, start_value.ty, &[slot, one]);
         self.store(slot);

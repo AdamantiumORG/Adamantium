@@ -475,19 +475,14 @@ pub unsafe fn collect_optional_storage(roots: &[Value]) {
         .filter_map(|pointer| storage.resources.remove(&pointer))
         .collect::<Vec<_>>();
     storage.allocations = 0;
+    COLLECTION_DUE.store(false, std::sync::atomic::Ordering::Release);
     drop(storage);
     drop(dead_resources);
 }
 
 /// Amortizes tracing over new allocations instead of scanning on every statement.
 pub fn optional_collection_due() -> bool {
-    let storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
-    let live_before_allocations = (storage.values.len()
-        + storage.objects.len()
-        + storage.strings.len()
-        + storage.resources.len())
-    .saturating_sub(storage.allocations);
-    storage.allocations >= 256.max(live_before_allocations)
+    COLLECTION_DUE.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// Releases optional payload storage after all values and their aliases are dead.
@@ -496,7 +491,10 @@ pub fn optional_collection_due() -> bool {
 /// No thread may read or allocate optional values until this function returns,
 /// and no previously boxed optional value may be used afterwards.
 pub unsafe fn clear_optional_storage() {
-    let storage = std::mem::take(&mut *OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut locked = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let storage = std::mem::take(&mut *locked);
+    COLLECTION_DUE.store(false, std::sync::atomic::Ordering::Release);
+    drop(locked);
     drop(storage);
 }
 
@@ -510,6 +508,22 @@ struct OptionalStorage {
     strings: std::collections::BTreeMap<u64, OwnedAllocation<[u8]>>,
     objects: std::collections::BTreeMap<u64, OwnedAllocation<[Value]>>,
 }
+
+impl OptionalStorage {
+    fn record_allocation(&mut self) {
+        self.allocations += 1;
+        let live_before_allocations =
+            (self.values.len() + self.objects.len() + self.strings.len() + self.resources.len())
+                .saturating_sub(self.allocations);
+        COLLECTION_DUE.store(
+            self.allocations >= 256.max(live_before_allocations),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+}
+
+// Updated under the heap lock; scalar-only safepoints need only an atomic load.
+static COLLECTION_DUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 // Keep ownership without retaining a Box's exclusive aliasing guarantees after
 // its pointer has been published to generated code. Rebuild the Box only to free.
@@ -546,7 +560,7 @@ pub fn managed_resource<T: std::any::Any + Send + Sync>(resource: T) -> Value {
     let pointer = std::sync::Arc::as_ptr(&resource) as u64;
     let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
     storage.resources.insert(pointer, resource);
-    storage.allocations += 1;
+    storage.record_allocation();
     Value { lo: pointer, hi: 0 }
 }
 /// Clone a typed opaque resource while its native root is live.
@@ -569,7 +583,7 @@ fn boxed_optional(value: Value) -> Value {
     let pointer = payload.0.as_ptr() as u64;
     let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
     storage.values.insert(pointer, payload);
-    storage.allocations += 1;
+    storage.record_allocation();
     Value { lo: pointer, hi: 2 }
 }
 
@@ -588,7 +602,7 @@ pub fn managed_string(bytes: Box<[u8]>) -> Value {
     };
     let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
     storage.strings.insert(value.lo, bytes);
-    storage.allocations += 1;
+    storage.record_allocation();
     value
 }
 
@@ -598,7 +612,7 @@ pub fn managed_object(fields: Box<[Value]>) -> *mut Value {
     let pointer = fields.0.as_ptr() as *mut Value;
     let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
     storage.objects.insert(pointer as u64, fields);
-    storage.allocations += 1;
+    storage.record_allocation();
     pointer
 }
 
@@ -744,6 +758,20 @@ fn display_into(value: Value, ty: Type, output: &mut String) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_poll_does_not_wait_for_the_heap_lock() {
+        let storage = OPTIONAL_STORAGE.lock().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let polling = std::thread::spawn(move || sender.send(optional_collection_due()).unwrap());
+        let observed = receiver.recv_timeout(std::time::Duration::from_secs(1));
+        drop(storage);
+        polling.join().unwrap();
+        assert!(
+            observed.is_ok(),
+            "a safepoint poll must not acquire the heap lock"
+        );
+    }
 
     #[test]
     fn integer_remainder_handles_signs_and_zero() {

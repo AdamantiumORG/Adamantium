@@ -1376,7 +1376,7 @@ impl Checker<'_> {
                     .map(|s| self.statement(s))
                     .collect::<Result<_, _>>()?,
             ),
-            Statement::For(slot, start, end, body) => {
+            Statement::For(slot, start, end, body, endpoint) => {
                 let start = self.expression(start, self.types[*slot])?;
                 let end = self.expression(end, Some(start.ty))?;
                 if !start.ty.integer() {
@@ -1390,6 +1390,7 @@ impl Checker<'_> {
                     body.iter()
                         .map(|s| self.statement(s))
                         .collect::<Result<_, _>>()?,
+                    *endpoint,
                 )
             }
             Statement::ForEach(slot, collection, body) => {

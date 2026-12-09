@@ -151,7 +151,7 @@ fn rewrite_block(block: &mut [Instruction], rewrite: &mut impl FnMut(&mut Expres
                 rewrite_block(body, rewrite);
             }
             Instruction::Loop(body) => rewrite_block(body, rewrite),
-            Instruction::For(_, a, b, body) => {
+            Instruction::For(_, a, b, body, _) => {
                 rewrite_expression(a, rewrite);
                 rewrite_expression(b, rewrite);
                 rewrite_block(body, rewrite);

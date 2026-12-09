@@ -96,7 +96,7 @@ impl Visitor for Verifier<'_> {
                 self.slot(*slot, Some(a.ty));
                 self.slot(*slot, Some(b.ty));
             }
-            Instruction::For(slot, a, b, _) => {
+            Instruction::For(slot, a, b, _, _) => {
                 self.slot(*slot, Some(a.ty));
                 self.slot(*slot, Some(b.ty));
                 self.loop_depth += 1;
