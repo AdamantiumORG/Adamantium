@@ -113,13 +113,57 @@ impl Generator {
                 }
                 Instruction::Return => self.emit(format!("    jmp ad_return_{}", function.name)),
             }
+            if matches!(
+                instruction,
+                Instruction::Break | Instruction::Continue | Instruction::Return
+            ) {
+                break;
+            }
             let count = self.max_slot - mark;
             if count != 0 {
                 let clear = self.label("clear_temps");
                 self.emit(format!("    lea rax, {}\n    mov r11, {count}\n{clear}:\n    mov qword [rax], 0\n    mov qword [rax + 8], 0\n    sub rax, 16\n    dec r11\n    jnz {clear}", memory(mark, 0)));
             }
-            self.emit("    call ad_gc_collect");
+            if !allocation_free(instruction) {
+                self.emit("    call ad_gc_collect");
+            }
             self.next_slot = mark;
         }
+    }
+}
+
+// Unknown operations retain their safepoint. Scalar instructions cannot make
+// collection due; their stack values remain registered across later calls.
+fn allocation_free(instruction: &Instruction) -> bool {
+    match instruction {
+        Instruction::Noop
+        | Instruction::Break
+        | Instruction::Continue
+        | Instruction::Return
+        | Instruction::Disconnect(..) => true,
+        Instruction::Assign(_, value) => scalar_expression(value),
+        Instruction::If(condition, yes, no) => {
+            scalar_expression(condition)
+                && yes.iter().all(allocation_free)
+                && no.iter().all(allocation_free)
+        }
+        Instruction::For(_, start, end, body, _) => {
+            scalar_expression(start) && scalar_expression(end) && body.iter().all(allocation_free)
+        }
+        _ => false,
+    }
+}
+
+fn scalar_expression(expression: &Expression) -> bool {
+    if !(expression.ty.integer() || matches!(expression.ty, Type::Bool | Type::None)) {
+        return false;
+    }
+    match &expression.kind {
+        Kind::Constant(_) | Kind::Variable(_) => true,
+        Kind::Binary(_, left, right)
+        | Kind::Compare(_, left, right)
+        | Kind::Logical(_, left, right) => scalar_expression(left) && scalar_expression(right),
+        Kind::Not(value) => scalar_expression(value),
+        _ => false,
     }
 }

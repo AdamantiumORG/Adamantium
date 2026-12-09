@@ -607,3 +607,27 @@ fn reading_hint_configuration_does_not_enable_build_only_analysis_in_check() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn gc_modes_control_native_collection_and_root_registration() {
+    let p = Project::new();
+    fs::write(
+        p.0.join("code/main.ad"),
+        "fun main() { for i in 0..3 { var values=List[i]; print.newline(values[0]); } }",
+    )
+    .unwrap();
+    for mode in ["none", "normal"] {
+        p.config(&format!("[profile.dev]\ngarbage-collector='{mode}'\n"));
+        let output = success(&p.build(&["--emit", "assembly"]));
+        let path = output.trim().strip_prefix("Built ").unwrap();
+        let assembly = fs::read_to_string(path).unwrap();
+        for operation in ["collect", "enter", "leave"] {
+            let calls = assembly.lines().any(|line| {
+                let line = line.trim();
+                line == format!("call ad_gc_{operation}")
+                    || line == format!("call ad_linux_gc_{operation}")
+            });
+            assert_eq!(calls, mode == "normal", "{mode}: {operation}");
+        }
+    }
+}

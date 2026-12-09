@@ -128,6 +128,11 @@ fn optimized_native_programs_preserve_returns_arguments_and_live_optional_aliase
     .unwrap();
     fs::write(root.join("requirement.toml"), "[packages]\n").unwrap();
     fs::write(
+        root.join("Adamantium.toml"),
+        "[profile.dev]\ngarbage-collector='normal'\n",
+    )
+    .unwrap();
+    fs::write(
         root.join("code/main.ad"),
         r#"
 class Child(pub value:int) { fun __new__() {} }
@@ -206,6 +211,119 @@ fun main(number:int, $text:string) {
             String::from_utf8_lossy(&text.stderr)
         );
         assert!(text.stdout.ends_with(b"hello\r\n"));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "requires NASM and a C linker"]
+fn native_ranges_preserve_boundaries_control_flow_and_checked_addition() {
+    let root =
+        std::env::temp_dir().join(format!("adamantium-native-ranges-{}", std::process::id()));
+    fs::create_dir_all(root.join("code")).unwrap();
+    fs::write(
+        root.join("project.toml"),
+        "name='NativeRanges'\nversion='1.0.0'\ndescription=''\nauthors=[]\n",
+    )
+    .unwrap();
+    fs::write(root.join("requirement.toml"), "[packages]\n").unwrap();
+    let mut source = String::from(
+        "fun main() { var sum=0:i64; for i in 0:i64..1_000_000:i64 { sum=sum+i; } print.newline(sum); var total=0; for i in 0..4 { for j in 0..4 { if j==1 { continue; } if j==3 { break; } total=total+i+j; } } print.newline(total); var i=42; for i in 3..1 { print.newline(999); } for i in 3..=1 { print.newline(999); } for i in 1..1 { print.newline(999); } print.newline(i); for i in 1..=1 { print.newline(i); } ",
+    );
+    let mut expected = String::from("499999500000\r\n20\r\n42\r\n1\r\n");
+    for (ty, low, high) in [
+        ("i8", "126", "127"),
+        ("i16", "32766", "32767"),
+        ("i32", "2147483646", "2147483647"),
+        ("i64", "9223372036854775806", "9223372036854775807"),
+        ("u8", "254", "255"),
+        ("u16", "65534", "65535"),
+        ("u32", "4294967294", "4294967295"),
+        ("u64", "18446744073709551614", "18446744073709551615"),
+    ] {
+        source.push_str(&format!("for i in {low}:{ty}..={high}:{ty} {{ print.newline(i); continue; }} for i in {low}:{ty}..{high}:{ty} {{ print.newline(i); }} "));
+        expected.push_str(&format!("{low}\r\n{high}\r\n{low}\r\n"));
+    }
+    source.push_str("for i in -2:i8..=0:i8 { print.newline(i); } var live=List[42]; for i in 0..4096 { var garbage=List[i]; } print.newline(live[0]); for i in 1:i64..endpoint() { print.newline(i); } } fun endpoint() r:i64 { print.newline(7); r=3:i64; }");
+    expected.push_str("-2\r\n-1\r\n0\r\n42\r\n7\r\n1\r\n2\r\n");
+    for mode in ["none", "normal"] {
+        fs::write(
+            root.join("Adamantium.toml"),
+            format!("[profile.dev]\ngarbage-collector='{mode}'\n"),
+        )
+        .unwrap();
+        for level in ["-O0", "-O2"] {
+            fs::write(root.join("code/main.ad"), &source).unwrap();
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .args(["build", root.to_str().unwrap(), level])
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(root.join("target/NativeRanges"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                expected,
+                "{mode} {level}"
+            );
+        }
+    }
+    // Use parameters to keep the arithmetic observable and out of constant folding.
+    for (ty, max) in [
+        ("i8", "127"),
+        ("i16", "32767"),
+        ("i32", "2147483647"),
+        ("i64", "9223372036854775807"),
+        ("u8", "255"),
+        ("u16", "65535"),
+        ("u32", "4294967295"),
+        ("u64", "18446744073709551615"),
+    ] {
+        fs::write(
+            root.join("code/main.ad"),
+            format!("fun main(a:{ty}, b:{ty}) {{ print.newline(a+b); }}"),
+        )
+        .unwrap();
+        let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+            .args(["build", root.to_str().unwrap(), "-O0"])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = |a: &str, b: &str| {
+            Command::new(root.join("target/NativeRanges"))
+                .args(["--a", a, "--b", b])
+                .output()
+                .unwrap()
+        };
+        let valid = run("1", "2");
+        assert!(valid.status.success());
+        assert_eq!(valid.stdout, b"3\r\n");
+        if ty.starts_with('i') {
+            let negative = run("-1", "1");
+            assert!(negative.status.success());
+            assert_eq!(negative.stdout, b"0\r\n");
+        }
+        let overflow = run(max, "1");
+        assert_eq!(overflow.status.code(), Some(2), "{ty}");
+        assert!(
+            String::from_utf8_lossy(&overflow.stderr).contains("outside the range"),
+            "{ty}: {}",
+            String::from_utf8_lossy(&overflow.stderr)
+        );
     }
     fs::remove_dir_all(root).unwrap();
 }

@@ -181,12 +181,7 @@ impl Generator {
         operands: &[usize],
         line: usize,
     ) {
-        if self.optimize
-            && ty.integer()
-            && from == ty
-            && operands.len() == 2
-            && (7..=12).contains(&operation)
-        {
+        if ty.integer() && from == ty && operands.len() == 2 && (7..=12).contains(&operation) {
             let condition = match operation {
                 7 => "e",
                 8 => "ne",
@@ -207,10 +202,35 @@ impl Generator {
             ));
             return;
         }
-        let done = if self.optimize
+        let done = if operation == 0 && ty.integer() && from == ty && operands.len() == 2 {
+            let slow = self.label("arithmetic_slow");
+            let done = self.label("arithmetic_done");
+            let (register, width, normalize) = match ty {
+                Type::I8 => ("al", "byte", "movsx rax, al"),
+                Type::I16 => ("ax", "word", "movsx rax, ax"),
+                Type::I32 => ("eax", "dword", "movsxd rax, eax"),
+                Type::I64 => ("rax", "qword", ""),
+                Type::U8 => ("al", "byte", "movzx eax, al"),
+                Type::U16 => ("ax", "word", "movzx eax, ax"),
+                Type::U32 => ("eax", "dword", "mov eax, eax"),
+                Type::U64 => ("rax", "qword", ""),
+                _ => unreachable!(),
+            };
+            let overflow = if ty.unsigned() { "jc" } else { "jo" };
+            self.load(operands[0]);
+            self.emit(format!(
+                "    add {register}, {width} {}\n    {overflow} {slow}",
+                memory(operands[1], 0)
+            ));
+            if !normalize.is_empty() {
+                self.emit(format!("    {normalize}"));
+            }
+            self.emit(format!("    xor edx, edx\n    jmp {done}\n{slow}:"));
+            Some(done)
+        } else if self.optimize
             && ty == Type::I32
             && from == ty
-            && operation <= 2
+            && matches!(operation, 1 | 2)
             && operands.len() == 2
         {
             let slow = self.label("arithmetic_slow");

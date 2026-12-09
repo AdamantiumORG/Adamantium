@@ -58,33 +58,47 @@ impl Generator {
     ) {
         self.expression(start_value);
         self.store(slot);
-        self.expression(end_value);
-        let end_slot = self.save();
+        let end_operand = if let Kind::Constant(value) = end_value.kind
+            && i32::try_from(value.lo as i64).is_ok()
+        {
+            // x86-64 cmp immediates are sign-extended from 32 bits.
+            (value.lo as i64).to_string()
+        } else {
+            self.expression(end_value);
+            let end_slot = self.save();
+            memory(end_slot, 0)
+        };
         let condition = self.label("for_condition");
         let increment = self.label("for_increment");
         let end = self.label("loop_end");
         self.loop_stack.push((increment.clone(), end.clone()));
-        self.emit(format!("{condition}:\n    call ad_gc_collect"));
         let inclusive = endpoint == adamantium_ir::typed::RangeEnd::Inclusive;
-        self.evaluate(
-            if inclusive { 10 } else { 9 },
-            start_value.ty,
-            start_value.ty,
-            &[slot, end_slot],
-        );
-        self.emit(format!("    test rax, rax\n    jz {end}"));
+        let exit = match (start_value.ty.unsigned(), inclusive) {
+            (true, false) => "jae",
+            (true, true) => "ja",
+            (false, false) => "jge",
+            (false, true) => "jg",
+        };
+        self.emit(format!(
+            "{condition}:\n    mov rax, {}\n    cmp rax, {}\n    {exit} {end}",
+            memory(slot, 0),
+            end_operand
+        ));
         self.instructions(body, function);
         self.emit(format!("{increment}:"));
         if inclusive {
-            // Test before incrementing so an inclusive maximum never overflows.
-            self.evaluate(12, start_value.ty, start_value.ty, &[slot, end_slot]);
-            self.emit(format!("    test rax, rax\n    jnz {end}"));
+            // The immutable iterator is bounded by the endpoint. Stop before
+            // incrementing its maximum, including u64::MAX and i64::MAX.
+            self.emit(format!(
+                "    mov rax, {}\n    cmp rax, {}\n    je {end}",
+                memory(slot, 0),
+                end_operand
+            ));
         }
-        self.emit("    mov rax, 1\n    xor edx, edx");
-        let one = self.save();
-        self.evaluate(0, start_value.ty, start_value.ty, &[slot, one]);
-        self.store(slot);
-        self.emit(format!("    jmp {condition}\n{end}:"));
+        self.emit(format!(
+            "    inc qword {}\n    jmp {condition}\n{end}:",
+            memory(slot, 0)
+        ));
         self.loop_stack.pop();
     }
 
@@ -149,5 +163,67 @@ impl Generator {
             self.instructions(body, function);
         }
         self.emit(format!("{end}:"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continue_only_benchmark_has_no_runtime_work_inside_the_loop() {
+        let source = r#"fun main() { print.newline("Counting"); for _ in 0..1_000_000 { continue; } print.newline("Done"); }"#;
+        let program = crate::typed::check(&crate::syntax::parse(source).unwrap()).unwrap();
+        let assembly = assembly_entry(&program, "main", false);
+        let loop_lines = assembly
+            .lines()
+            .skip_while(|line| !line.starts_with("ad_for_condition_"))
+            .take_while(|line| !line.starts_with("ad_loop_end_"));
+        for line in loop_lines {
+            assert!(
+                !line.contains("call ") && !line.contains("ad_clear_temps_"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn scalar_range_branches_need_no_collection() {
+        let source = "fun main() { for i in 0..4 { if i==1 { continue; } for j in 0..4 { if j==2 { break; } } } }";
+        let program = crate::typed::check(&crate::syntax::parse(source).unwrap()).unwrap();
+        let assembly = assembly_entry(&program, "main", false);
+        assert!(
+            !assembly.contains("call ad_linux_gc_collect")
+                && !assembly.contains("call ad_gc_collect")
+        );
+    }
+
+    #[test]
+    fn integer_ranges_need_no_evaluator_or_collection_safepoints() {
+        for ty in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"] {
+            for endpoint in ["..", "..="] {
+                let source =
+                    format!("fun main() {{ for i in 0:{ty}{endpoint}3:{ty} {{ continue; }} }}");
+                let program = crate::typed::check(&crate::syntax::parse(&source).unwrap()).unwrap();
+                for optimize in [false, true] {
+                    let assembly = assembly_entry(&program, "main", optimize);
+                    let body = assembly.split("ad_fun_main:").nth(1).unwrap();
+                    assert!(
+                        body.contains("cmp rax, 3"),
+                        "constant endpoint needs no temporary: {body}"
+                    );
+                    assert!(
+                        !body.contains("call ad_linux_evaluate")
+                            && !body.contains("call ad_evaluate"),
+                        "{ty} {endpoint}: {body}"
+                    );
+                    assert!(
+                        !body.contains("call ad_linux_gc_collect")
+                            && !body.contains("call ad_gc_collect"),
+                        "{body}"
+                    );
+                }
+            }
+        }
     }
 }

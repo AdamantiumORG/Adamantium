@@ -130,7 +130,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn optimizes_range_induction_without_removing_overflow_checks() {
+    fn integer_addition_and_comparison_have_native_paths_at_every_level() {
+        for ty in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"] {
+            let source =
+                format!("fun main(a:{ty}, b:{ty}) {{ print.newline(a+b); print.newline(a<b); }}");
+            let program = crate::typed::check(&crate::syntax::parse(&source).unwrap()).unwrap();
+            for optimize in [false, true] {
+                let assembly = assembly_entry(&program, "main", optimize);
+                assert!(
+                    assembly.contains("ad_arithmetic_slow_"),
+                    "{ty}: missing checked native addition"
+                );
+                assert!(
+                    assembly.contains(if ty.starts_with('u') {
+                        "setb al"
+                    } else {
+                        "setl al"
+                    }),
+                    "{ty}: missing native comparison"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn range_induction_uses_bounded_native_increment() {
         let constant = |lo| Expression {
             ty: Type::I32,
             kind: Kind::Constant(crate::types::Value { lo, hi: 0 }),
@@ -155,8 +179,8 @@ mod tests {
             package_functions: Default::default(),
         };
         let assembly = assembly_entry(&program, "main", true);
-        assert!(assembly.contains("jo ad_arithmetic_slow_"));
-        assert!(assembly.contains("setl al"));
+        assert!(!assembly.contains("call ad_linux_evaluate"));
+        assert!(assembly.contains("jge ad_loop_end_"));
     }
 
     #[test]
@@ -204,6 +228,6 @@ mod tests {
         let optimized = assembly_entry(&program, "main", true);
         assert!(optimized.contains("jo ad_arithmetic_slow_"));
         assert!(optimized.contains("movsxd rax, eax"));
-        assert!(!assembly_entry(&program, "main", false).contains("ad_arithmetic_slow_"));
+        assert!(assembly_entry(&program, "main", false).contains("ad_arithmetic_slow_"));
     }
 }

@@ -245,7 +245,7 @@ impl Drop for BuildLock {
     }
 }
 
-/// Disable collection safepoints while retaining balanced frame registration.
+/// Disable collection and frame registration when automatic GC is disabled.
 /// Runtime backing storage is still released when the process exits.
 pub fn gc_source(source: String, config: Option<&Config>, portable: bool) -> String {
     if config.is_some_and(|config| config.text("garbage-collector") == "normal") {
@@ -254,6 +254,12 @@ pub fn gc_source(source: String, config: Option<&Config>, portable: bool) -> Str
     if portable {
         source.replace("ad_gc_collect();", "((void)0);")
     } else {
-        source.replace("    call ad_gc_collect\n", "")
+        let mut source = source;
+        for prefix in ["ad_gc_", "ad_linux_gc_"] {
+            for operation in ["collect", "enter", "leave"] {
+                source = source.replace(&format!("    call {prefix}{operation}\n"), "");
+            }
+        }
+        source
     }
 }
