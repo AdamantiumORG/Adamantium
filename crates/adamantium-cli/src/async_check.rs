@@ -1,5 +1,6 @@
 //! Type rules for the native async intrinsics. No source heap pointer is Send.
-use super::{Checker, Expression, Kind};
+use super::visit::{Visitor, visit_block};
+use super::{Checker, Expression, Instruction, Kind};
 use crate::syntax;
 use crate::types::Type;
 
@@ -165,19 +166,29 @@ fn transferable(
     path: &mut Vec<u32>,
 ) -> Result<(), String> {
     match ty {
-        Type::Offset(_)=>Err("EASYNC001: an offset cannot cross an async boundary; pass an owned value or use a channel".into()),
-        Type::Optional(inner)|Type::List(inner)=>transferable(classes,Type::from_id(inner).ok_or("invalid transferable type")?,path),
-        Type::Class(id)=> {
-            let class=&classes[id as usize];
-            if adamantium_types::collections::collection_types(&class.name,class.fields.iter().map(|field|field.ty)).is_some() {
+        Type::Offset(_) => Err("EASYNC001: an offset cannot cross an async boundary; pass an owned value or use a channel".into()),
+        Type::Optional(inner) | Type::List(inner) => {
+            transferable(classes, Type::from_id(inner).ok_or("invalid transferable type")?, path)
+        }
+        Type::Class(id) => {
+            let class = &classes[id as usize];
+            if adamantium_types::collections::collection_types(
+                &class.name,
+                class.fields.iter().map(|field| field.ty),
+            ).is_some() {
                 return Err("EASYNC002: hash collections cannot enter isolated workers yet; send a List of owned values instead".into());
             }
-            if path.contains(&id) {return Err("EASYNC001: recursive class graphs are unsupported in workers; send an immutable value or an actor handle".into());}
+            if path.contains(&id) {
+                return Err("EASYNC001: recursive class graphs are unsupported in workers; send an immutable value or an actor handle".into());
+            }
             path.push(id);
-            for field in &classes[id as usize].fields {transferable(classes,field.ty,path)?;}
-            path.pop();Ok(())
-        },
-        _=>Ok(()),
+            for field in &class.fields {
+                transferable(classes, field.ty, path)?;
+            }
+            path.pop();
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -188,92 +199,6 @@ pub(super) fn validate_workers(
     functions: &[super::Function],
     location: &std::cell::Cell<Option<super::TypeErrorLocation>>,
 ) -> Result<(), String> {
-    use super::Instruction as S;
-    fn expr(e: &Expression, calls: &mut Vec<String>) -> Result<(), String> {
-        match &e.kind {
-            Kind::Address(_) | Kind::Dereference(_) => return Err(
-                "EASYNC001: worker code cannot access offsets; use owned values or message passing"
-                    .into(),
-            ),
-            Kind::Collection(..) => return Err(
-                "EASYNC002: hash collection intrinsics are not supported in isolated worker code"
-                    .into(),
-            ),
-            Kind::Call(name, args) => {
-                if adamantium_types::random::decode(name).is_some() {
-                    return Err(
-                        "random functions are currently unavailable in async workers".into(),
-                    );
-                }
-                if name == "$input" {
-                    return Err("EASYNC002: console input blocks a worker; read input in main and send the value".into());
-                }
-                if name == "$async.shutdown" && args.is_empty() {
-                    return Err("EASYNC002: global runtime shutdown must run in main".into());
-                }
-                if !name.starts_with("$async.") {
-                    calls.push(name.clone());
-                }
-                for arg in args {
-                    expr(arg, calls)?;
-                }
-            }
-            Kind::MethodCall(name, object, args) => {
-                calls.push(name.clone());
-                expr(object, calls)?;
-                for arg in args {
-                    expr(arg, calls)?;
-                }
-            }
-            Kind::Construct(_, args, name) => {
-                calls.push(name.clone());
-                for arg in args {
-                    expr(arg, calls)?;
-                }
-            }
-            Kind::Negate(v)
-            | Kind::Not(v)
-            | Kind::Convert(v)
-            | Kind::Unwrap(v, _)
-            | Kind::StringLength(v, _)
-            | Kind::Field(v, _)
-            | Kind::Test(_, v) => expr(v, calls)?,
-            Kind::Binary(_, a, b)
-            | Kind::Compare(_, a, b)
-            | Kind::Logical(_, a, b)
-            | Kind::Index(a, b, _) => {
-                expr(a, calls)?;
-                expr(b, calls)?;
-            }
-            Kind::List(values) => {
-                for value in values {
-                    expr(value, calls)?;
-                }
-            }
-            Kind::Try(body) => block(body, calls)?,
-            Kind::Variable(_) | Kind::Constant(_) | Kind::String(_) => {}
-        }
-        Ok(())
-    }
-    fn block(body: &[S], calls: &mut Vec<String>) -> Result<(), String> {
-        for statement in body {
-            match statement {
-                S::Exit(_)=>return Err("EASYNC002: a worker cannot terminate the process; return a result or send a shutdown message".into()),
-                S::Assign(_,v)|S::Print(v,_)|S::Call(v)|S::Message(v,_,_)=>expr(v,calls)?,
-                S::Remove(v,hook)=>{expr(v,calls)?;if let Some(hook)=hook{calls.push(hook.clone());}},
-                S::SetField(a,_,b,hook)=>{expr(a,calls)?;expr(b,calls)?;if let Some(hook)=hook{calls.push(hook.clone());}},
-                S::SetIndex(a,b,c,_)=>{expr(a,calls)?;expr(b,calls)?;expr(c,calls)?;},
-                S::Clamp(_,a,b)=>{expr(a,calls)?;expr(b,calls)?;},
-                S::If(v,a,b)=>{expr(v,calls)?;block(a,calls)?;block(b,calls)?;},
-                S::While(v,body)|S::Until(v,body)|S::ForEach(_,v,body)=>{expr(v,calls)?;block(body,calls)?;},
-                S::Loop(body)=>block(body,calls)?,
-                S::For(_,a,b,body)=>{expr(a,calls)?;expr(b,calls)?;block(body,calls)?;},
-                S::Match(v,branches,fallback)=>{expr(v,calls)?;for (pattern,body) in branches {expr(pattern,calls)?;block(body,calls)?;}if let Some(body)=fallback {block(body,calls)?;}},
-                S::Noop|S::Disconnect(..)|S::Break|S::Continue|S::Return=>{},
-            }
-        }
-        Ok(())
-    }
     let mut pending = source
         .functions
         .iter()
@@ -309,7 +234,12 @@ pub(super) fn validate_workers(
         }
         for (index, instruction) in function.instructions.iter().enumerate() {
             let calls_before = pending.len();
-            if let Err(error) = block(std::slice::from_ref(instruction), &mut pending) {
+            let mut visitor = WorkerCalls {
+                calls: &mut pending,
+                error: None,
+            };
+            visit_block(std::slice::from_ref(instruction), &mut visitor);
+            if let Some(error) = visitor.error {
                 let position = parsed
                     .positions
                     .get(index)
@@ -335,4 +265,61 @@ pub(super) fn validate_workers(
         }
     }
     Ok(())
+}
+
+struct WorkerCalls<'a> {
+    calls: &'a mut Vec<String>,
+    error: Option<String>,
+}
+
+impl Visitor for WorkerCalls<'_> {
+    fn statement(&mut self, statement: &Instruction) {
+        if self.error.is_none() && matches!(statement, Instruction::Exit(_)) {
+            self.error = Some("EASYNC002: a worker cannot terminate the process; return a result or send a shutdown message".into());
+        }
+    }
+
+    fn expression(&mut self, expression: &Expression) {
+        if self.error.is_some() {
+            return;
+        }
+        self.error = match &expression.kind {
+            Kind::Address(_) | Kind::Dereference(_) => Some(
+                "EASYNC001: worker code cannot access offsets; use owned values or message passing"
+                    .into(),
+            ),
+            Kind::Collection(..) => Some(
+                "EASYNC002: hash collection intrinsics are not supported in isolated worker code"
+                    .into(),
+            ),
+            Kind::Call(name, args) => {
+                if adamantium_types::random::decode(name).is_some() {
+                    Some("random functions are currently unavailable in async workers".into())
+                } else if name == "$input" {
+                    Some("EASYNC002: console input blocks a worker; read input in main and send the value".into())
+                } else if name == "$async.shutdown" && args.is_empty() {
+                    Some("EASYNC002: global runtime shutdown must run in main".into())
+                } else {
+                    if !name.starts_with("$async.") {
+                        self.calls.push(name.clone());
+                    }
+                    None
+                }
+            }
+            Kind::MethodCall(name, _, _) | Kind::Construct(_, _, name) => {
+                self.calls.push(name.clone());
+                None
+            }
+            _ => None,
+        };
+    }
+
+    fn leave_statement(&mut self, statement: &Instruction) {
+        if self.error.is_none()
+            && let Instruction::Remove(_, Some(hook)) | Instruction::SetField(_, _, _, Some(hook)) =
+                statement
+        {
+            self.calls.push(hook.clone());
+        }
+    }
 }

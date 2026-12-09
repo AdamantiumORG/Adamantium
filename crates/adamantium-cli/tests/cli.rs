@@ -192,7 +192,7 @@ fn init_preserves_existing_sources_and_completions_cover_all_shells() {
         fs::read_to_string(root.join("code/main.ad")).unwrap(),
         "fun main() {}\n"
     );
-    assert!(root.join("project.toml").is_file());
+    assert!(root.join("settings.toml").is_file());
 
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let output = adamantium().args(["completions", shell]).output().unwrap();
@@ -523,7 +523,7 @@ fn new_creates_a_complete_project_without_overwriting_it() {
     );
     let project = base.join("MyProject");
     for path in [
-        "project.toml",
+        "settings.toml",
         "requirement.toml",
         "code/main.ad",
         "target",
@@ -537,7 +537,7 @@ fn new_creates_a_complete_project_without_overwriting_it() {
             .contains("/packages/")
     );
     assert!(
-        fs::read_to_string(project.join("project.toml"))
+        fs::read_to_string(project.join("settings.toml"))
             .unwrap()
             .contains("name = \"MyProject\"")
     );

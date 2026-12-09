@@ -1,5 +1,6 @@
 use super::*;
-use analysis::{Effects, visit_block};
+use crate::typed::visit::visit_block;
+use analysis::Effects;
 
 #[cfg(test)]
 mod tests;

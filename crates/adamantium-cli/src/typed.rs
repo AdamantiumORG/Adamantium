@@ -1,5 +1,6 @@
 #[path = "async_check.rs"]
 mod async_check;
+pub(crate) mod visit;
 use adamantium_types::collections::{
     CollectionOperation, collection_types, hashable, supported_value,
 };

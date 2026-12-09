@@ -7,6 +7,7 @@ mod verify;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::typed::visit::{Visitor, visit_block, visit_expression};
 use crate::{
     typed::{Expression, Function, Instruction, Kind, Program},
     types::{self, Type, Value},
@@ -626,107 +627,36 @@ fn pure(expression: &Expression) -> bool {
     }
 }
 
-fn collect_used_expression(expression: &Expression, used: &mut HashSet<usize>) {
-    match &expression.kind {
-        Kind::Variable(slot) | Kind::Address(slot) => {
-            used.insert(*slot);
-        }
-        Kind::Negate(v)
-        | Kind::Not(v)
-        | Kind::Test(_, v)
-        | Kind::Convert(v)
-        | Kind::Unwrap(v, _)
-        | Kind::StringLength(v, _)
-        | Kind::Field(v, _)
-        | Kind::Dereference(v) => collect_used_expression(v, used),
-        Kind::Binary(_, a, b)
-        | Kind::Compare(_, a, b)
-        | Kind::Logical(_, a, b)
-        | Kind::Index(a, b, _) => {
-            collect_used_expression(a, used);
-            collect_used_expression(b, used);
-        }
-        Kind::Call(_, args)
-        | Kind::Construct(_, args, _)
-        | Kind::List(args)
-        | Kind::Collection(_, _, _, args, _) => {
-            for value in args {
-                collect_used_expression(value, used);
+struct UsedSlots<'a>(&'a mut HashSet<usize>);
+
+impl Visitor for UsedSlots<'_> {
+    fn statement(&mut self, statement: &Instruction) {
+        match statement {
+            Instruction::Disconnect(a, b) => self.0.extend([*a, *b]),
+            Instruction::Clamp(slot, _, _) => {
+                self.0.insert(*slot);
             }
+            _ => {}
         }
-        Kind::MethodCall(_, object, args) => {
-            collect_used_expression(object, used);
-            for value in args {
-                collect_used_expression(value, used);
-            }
+    }
+
+    fn expression(&mut self, expression: &Expression) {
+        if let Kind::Variable(slot) | Kind::Address(slot) = &expression.kind {
+            self.0.insert(*slot);
         }
-        Kind::Try(body) => collect_used_block(body, used),
-        Kind::Constant(_) | Kind::String(_) => {}
     }
 }
 
-fn collect_used_block(block: &[Instruction], used: &mut HashSet<usize>) {
-    for statement in block {
-        collect_used_statement(statement, used);
-    }
+fn collect_used_expression(expression: &Expression, used: &mut HashSet<usize>) {
+    visit_expression(expression, &mut UsedSlots(used));
 }
+
+fn collect_used_block(block: &[Instruction], used: &mut HashSet<usize>) {
+    visit_block(block, &mut UsedSlots(used));
+}
+
 fn collect_used_statement(statement: &Instruction, used: &mut HashSet<usize>) {
-    match statement {
-        Instruction::Assign(_, v)
-        | Instruction::Remove(v, _)
-        | Instruction::Print(v, _)
-        | Instruction::Call(v)
-        | Instruction::Message(v, _, _) => collect_used_expression(v, used),
-        Instruction::Disconnect(a, b) => {
-            used.insert(*a);
-            used.insert(*b);
-        }
-        Instruction::Clamp(slot, a, b) => {
-            used.insert(*slot);
-            collect_used_expression(a, used);
-            collect_used_expression(b, used);
-        }
-        Instruction::SetField(a, _, b, _) => {
-            collect_used_expression(a, used);
-            collect_used_expression(b, used);
-        }
-        Instruction::SetIndex(a, b, c, _) => {
-            collect_used_expression(a, used);
-            collect_used_expression(b, used);
-            collect_used_expression(c, used);
-        }
-        Instruction::If(v, a, b) => {
-            collect_used_expression(v, used);
-            collect_used_block(a, used);
-            collect_used_block(b, used);
-        }
-        Instruction::While(v, b) | Instruction::Until(v, b) | Instruction::ForEach(_, v, b) => {
-            collect_used_expression(v, used);
-            collect_used_block(b, used);
-        }
-        Instruction::Loop(b) => collect_used_block(b, used),
-        Instruction::For(_, a, b, c) => {
-            collect_used_expression(a, used);
-            collect_used_expression(b, used);
-            collect_used_block(c, used);
-        }
-        Instruction::Match(v, branches, fallback) => {
-            collect_used_expression(v, used);
-            for (p, b) in branches {
-                collect_used_expression(p, used);
-                collect_used_block(b, used);
-            }
-            if let Some(b) = fallback {
-                collect_used_block(b, used);
-            }
-        }
-        Instruction::Exit(Some(v)) => collect_used_expression(v, used),
-        Instruction::Noop
-        | Instruction::Break
-        | Instruction::Continue
-        | Instruction::Exit(None)
-        | Instruction::Return => {}
-    }
+    collect_used_block(std::slice::from_ref(statement), used);
 }
 
 fn remove_dead_functions(program: &mut Program, entry: &str) {
@@ -751,108 +681,35 @@ fn remove_dead_functions(program: &mut Program, entry: &str) {
         .retain(|function| live.contains(&function.name));
 }
 
-fn collect_calls_expression(expression: &Expression, calls: &mut VecDeque<String>) {
-    match &expression.kind {
-        Kind::Call(name, args) | Kind::Construct(_, args, name) => {
-            calls.push_back(
-                name.strip_prefix("$async.create.")
-                    .or_else(|| name.strip_prefix("$async.listen."))
-                    .unwrap_or(name)
-                    .to_owned(),
-            );
-            for a in args {
-                collect_calls_expression(a, calls);
+struct Calls<'a>(&'a mut VecDeque<String>);
+
+impl Visitor for Calls<'_> {
+    fn expression(&mut self, expression: &Expression) {
+        match &expression.kind {
+            Kind::Call(name, _) | Kind::Construct(_, _, name) => {
+                self.0.push_back(
+                    name.strip_prefix("$async.create.")
+                        .or_else(|| name.strip_prefix("$async.listen."))
+                        .unwrap_or(name)
+                        .to_owned(),
+                );
             }
-        }
-        Kind::MethodCall(name, o, args) => {
-            calls.push_back(name.clone());
-            collect_calls_expression(o, calls);
-            for a in args {
-                collect_calls_expression(a, calls);
-            }
-        }
-        Kind::Negate(v)
-        | Kind::Not(v)
-        | Kind::Test(_, v)
-        | Kind::Convert(v)
-        | Kind::Unwrap(v, _)
-        | Kind::StringLength(v, _)
-        | Kind::Field(v, _)
-        | Kind::Dereference(v) => collect_calls_expression(v, calls),
-        Kind::Binary(_, a, b)
-        | Kind::Compare(_, a, b)
-        | Kind::Logical(_, a, b)
-        | Kind::Index(a, b, _) => {
-            collect_calls_expression(a, calls);
-            collect_calls_expression(b, calls);
-        }
-        Kind::List(values) | Kind::Collection(_, _, _, values, _) => {
-            for v in values {
-                collect_calls_expression(v, calls)
-            }
-        }
-        Kind::Try(body) => collect_calls_block(body, calls),
-        _ => {}
-    }
-}
-fn collect_calls_block(block: &[Instruction], calls: &mut VecDeque<String>) {
-    for s in block {
-        match s {
-            Instruction::Assign(_, v)
-            | Instruction::Print(v, _)
-            | Instruction::Call(v)
-            | Instruction::Message(v, _, _) => collect_calls_expression(v, calls),
-            Instruction::Remove(v, hook) => {
-                collect_calls_expression(v, calls);
-                if let Some(hook) = hook {
-                    calls.push_back(hook.clone());
-                }
-            }
-            Instruction::Clamp(_, a, b) => {
-                collect_calls_expression(a, calls);
-                collect_calls_expression(b, calls)
-            }
-            Instruction::SetField(a, _, b, hook) => {
-                collect_calls_expression(a, calls);
-                collect_calls_expression(b, calls);
-                if let Some(hook) = hook {
-                    calls.push_back(hook.clone());
-                }
-            }
-            Instruction::SetIndex(a, b, c, _) => {
-                collect_calls_expression(a, calls);
-                collect_calls_expression(b, calls);
-                collect_calls_expression(c, calls)
-            }
-            Instruction::If(v, a, b) => {
-                collect_calls_expression(v, calls);
-                collect_calls_block(a, calls);
-                collect_calls_block(b, calls)
-            }
-            Instruction::While(v, b) | Instruction::Until(v, b) | Instruction::ForEach(_, v, b) => {
-                collect_calls_expression(v, calls);
-                collect_calls_block(b, calls)
-            }
-            Instruction::Loop(b) => collect_calls_block(b, calls),
-            Instruction::For(_, a, b, c) => {
-                collect_calls_expression(a, calls);
-                collect_calls_expression(b, calls);
-                collect_calls_block(c, calls)
-            }
-            Instruction::Match(v, branches, fallback) => {
-                collect_calls_expression(v, calls);
-                for (p, b) in branches {
-                    collect_calls_expression(p, calls);
-                    collect_calls_block(b, calls)
-                }
-                if let Some(b) = fallback {
-                    collect_calls_block(b, calls)
-                }
-            }
-            Instruction::Exit(Some(v)) => collect_calls_expression(v, calls),
+            Kind::MethodCall(name, _, _) => self.0.push_back(name.clone()),
             _ => {}
         }
     }
+
+    fn leave_statement(&mut self, statement: &Instruction) {
+        if let Instruction::Remove(_, Some(hook)) | Instruction::SetField(_, _, _, Some(hook)) =
+            statement
+        {
+            self.0.push_back(hook.clone());
+        }
+    }
+}
+
+fn collect_calls_block(block: &[Instruction], calls: &mut VecDeque<String>) {
+    visit_block(block, &mut Calls(calls));
 }
 
 #[cfg(test)]

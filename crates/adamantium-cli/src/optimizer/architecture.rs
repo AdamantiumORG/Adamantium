@@ -1,6 +1,6 @@
 //! Conservative structural analysis over checked IR, before backend lowering.
 use super::*;
-use analysis::{Visitor, visit_block};
+use crate::typed::visit::{Visitor, visit_block};
 use std::collections::BTreeMap;
 
 #[derive(Default)]

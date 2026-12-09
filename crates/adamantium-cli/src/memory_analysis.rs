@@ -13,9 +13,6 @@ use std::collections::{HashMap, HashSet};
 type State = HashMap<usize, Vec<syntax::Position>>;
 
 pub fn analyze(program: &syntax::Program, config: &Config) -> Vec<(syntax::Position, Diagnostic)> {
-    // There are currently no source-level unsafe constructs. Rust runtime FFI
-    // is not Adamantium source and must never be classified as unsafe source.
-    // A future unsafe syntax must add its independent pass here.
     if config.text("on-memory-leak") == "pass" || config.text("garbage-collector") == "normal" {
         return Vec::new();
     }
@@ -209,16 +206,14 @@ impl Pass<'_> {
                         }
                     }
                 }
-                Statement::If(_, yes, no) => {
-                    let mut other = state.clone();
-                    if let Statement::If(condition, _, _) = statement {
-                        if let Expr::Bool(value) = condition.unspanned() {
-                            if !self.block(if *value { yes } else { no }, state) {
-                                return false;
-                            }
-                            continue;
+                Statement::If(condition, yes, no) => {
+                    if let Expr::Bool(value) = condition.unspanned() {
+                        if !self.block(if *value { yes } else { no }, state) {
+                            return false;
                         }
+                        continue;
                     }
+                    let mut other = state.clone();
                     let yes_continues = self.block(yes, state);
                     let no_continues = self.block(no, &mut other);
                     merge(state, other);
@@ -252,31 +247,22 @@ impl Pass<'_> {
                 | Statement::Loop(body)
                 | Statement::For(_, _, _, body)
                 | Statement::ForEach(_, _, body) => {
-                    if matches!(statement, Statement::While(condition, _) if matches!(condition.unspanned(), Expr::Bool(false)))
-                        || matches!(statement, Statement::Until(condition, _) if matches!(condition.unspanned(), Expr::Bool(true)))
-                    {
+                    let iterations = iterations(statement);
+                    if matches!(iterations, Iterations::Empty) {
                         continue;
-                    }
-                    if let Statement::For(_, start, end, _) = statement {
-                        if let (Expr::Integer(start), Expr::Integer(end)) =
-                            (start.unspanned(), end.unspanned())
-                        {
-                            if start >= end {
-                                continue;
-                            }
-                        }
                     }
                     let before = state.clone();
-                    if matches!(statement, Statement::ForEach(_, value, _) if matches!(value.unspanned(), Expr::List(values) if values.is_empty()))
-                    {
-                        continue;
-                    }
                     let outer_continue = self.continued;
                     let outer_break = self.broken;
                     self.continued = false;
                     self.broken = false;
                     let falls_through = self.block(body, state);
-                    if (falls_through || self.continued) && may_repeat(statement) {
+                    if (falls_through || self.continued)
+                        && matches!(
+                            iterations,
+                            Iterations::Repeated | Iterations::Unbounded | Iterations::Unknown
+                        )
+                    {
                         // A surviving allocation introduced by this body can
                         // be replaced at the same site on a later iteration.
                         // Inspect state rather than revisiting nested ASTs.
@@ -300,10 +286,10 @@ impl Pass<'_> {
                     let can_break = self.broken;
                     self.continued = outer_continue;
                     self.broken = outer_break;
-                    if may_skip(statement) {
+                    if matches!(iterations, Iterations::Unknown) {
                         merge(state, before);
                     }
-                    if !can_break && unbounded(statement) {
+                    if !can_break && matches!(iterations, Iterations::Unbounded) {
                         // No path can reach the following source statements.
                         state.clear();
                         return false;
@@ -333,40 +319,44 @@ impl Pass<'_> {
         true
     }
 }
-fn unbounded(statement: &Statement) -> bool {
-    matches!(statement, Statement::Loop(_))
-        || matches!(statement, Statement::While(condition, _) if matches!(condition.unspanned(), Expr::Bool(true)))
-        || matches!(statement, Statement::Until(condition, _) if matches!(condition.unspanned(), Expr::Bool(false)))
+enum Iterations {
+    Empty,
+    Once,
+    Repeated,
+    Unbounded,
+    Unknown,
 }
 
-fn may_skip(statement: &Statement) -> bool {
-    if unbounded(statement) {
-        return false;
-    }
+fn iterations(statement: &Statement) -> Iterations {
+    use Iterations::*;
     match statement {
+        Statement::Loop(_) => Unbounded,
+        Statement::While(condition, _) | Statement::Until(condition, _) => {
+            match condition.unspanned() {
+                Expr::Bool(value) if *value == matches!(statement, Statement::While(..)) => {
+                    Unbounded
+                }
+                Expr::Bool(_) => Empty,
+                _ => Unknown,
+            }
+        }
         Statement::For(_, start, end, _) => match (start.unspanned(), end.unspanned()) {
-            (Expr::Integer(start), Expr::Integer(end)) => start >= end,
-            _ => true,
+            (Expr::Integer(start), Expr::Integer(end)) => match end.saturating_sub(*start) {
+                count if count <= 0 => Empty,
+                1 => Once,
+                _ => Repeated,
+            },
+            _ => Unknown,
         },
         Statement::ForEach(_, value, _) => match value.unspanned() {
-            Expr::List(values) => values.is_empty(),
-            _ => true,
+            Expr::List(values) => match values.len() {
+                0 => Empty,
+                1 => Once,
+                _ => Repeated,
+            },
+            _ => Unknown,
         },
-        _ => true,
-    }
-}
-
-fn may_repeat(statement: &Statement) -> bool {
-    match statement {
-        Statement::For(_, start, end, _) => match (start.unspanned(), end.unspanned()) {
-            (Expr::Integer(start), Expr::Integer(end)) => end.saturating_sub(*start) > 1,
-            _ => true,
-        },
-        Statement::ForEach(_, value, _) => match value.unspanned() {
-            Expr::List(values) => values.len() > 1,
-            _ => true,
-        },
-        _ => true,
+        _ => unreachable!("iteration analysis requires a loop"),
     }
 }
 
@@ -393,6 +383,27 @@ mod tests {
             syntax::parse_modules_with_mode(&[(String::new(), source.into())], false).unwrap();
         crate::typed::check(&parsed).unwrap();
         analyze_memory(&parsed, Severity::Error)
+    }
+
+    #[test]
+    fn loop_cardinality_distinguishes_dead_single_and_repeated_allocations() {
+        for (loop_source, expected) in [
+            ("while false", false),
+            ("until true", false),
+            ("for i in 2..1", false),
+            ("for i in 0..1", false),
+            ("for i in 0..2", true),
+            ("for i in List[1]", false),
+            ("for i in List[1,2]", true),
+            ("while true", true),
+            ("until false", true),
+        ] {
+            let source = format!("fun main() {{ {loop_source} {{ var items=List[1]; }} }}");
+            assert_eq!(!reports(&source).is_empty(), expected, "{source}");
+        }
+        // Symbolic bounds may skip or repeat, so an allocation must survive
+        // the join and be diagnosed when the last name is removed.
+        assert!(!reports("fun work(n:int) r:None { var items=List[1]; for i in 0..n {} items.remove; } fun main() { work(0); }").is_empty());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use super::*;
-use analysis::{Visitor, visit_block};
+use crate::typed::visit::{Visitor, visit_block};
 
 pub(super) fn verify(program: &Program, entry: &str) -> Result<(), String> {
     let calls = program

@@ -3,3 +3,8 @@ extend-exclude = ["**/target/**", "dist/**"]
 
 [default.extend-words]
 disconect = "disconect"
+# Public compatibility spelling for the random choice operation.
+choise = "choise"
+
+# Intentional misspelling in alias suggestion tests and their snapshots.
+sourc = "sourc"

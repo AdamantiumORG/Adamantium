@@ -207,6 +207,24 @@ impl Warning {
     }
 }
 
+/// Resolved storage slots referenced by a statement, shared with conservative analyses.
+pub(crate) fn referenced_slots(statement: &Statement) -> HashSet<usize> {
+    let mut reads = HashSet::new();
+    visit_statement(
+        statement,
+        &mut HashSet::new(),
+        &mut reads,
+        &mut HashSet::new(),
+    );
+    reads
+}
+
+pub(crate) fn expression_slots(expression: &Expr) -> HashSet<usize> {
+    let mut reads = HashSet::new();
+    visit(expression, &mut reads, &mut HashSet::new());
+    reads
+}
+
 #[cfg(test)]
 pub fn warnings(program: &Program) -> Vec<String> {
     warning_reports(program)
@@ -796,22 +814,4 @@ mod tests {
     fn result_variables_and_arguments_are_used() {
         assert!(analyze("fun main() { var a = 1; var result = add(a,2); print.newline(result); } fun add(a:int,b:int) r:int { r = a+b; return r; }").is_empty());
     }
-}
-
-/// Resolved storage slots referenced by a statement, shared with conservative analyses.
-pub(crate) fn referenced_slots(statement: &Statement) -> HashSet<usize> {
-    let mut reads = HashSet::new();
-    visit_statement(
-        statement,
-        &mut HashSet::new(),
-        &mut reads,
-        &mut HashSet::new(),
-    );
-    reads
-}
-
-pub(crate) fn expression_slots(expression: &Expr) -> HashSet<usize> {
-    let mut reads = HashSet::new();
-    visit(expression, &mut reads, &mut HashSet::new());
-    reads
 }

@@ -142,23 +142,24 @@ pub fn read_toml(path: &Path) -> Result<toml::Table, String> {
 }
 
 pub fn read_manifest(root: &Path) -> Result<Manifest, Vec<String>> {
-    let settings = root.join("settings.toml");
-    let table = if settings.exists() {
-        read_toml(&settings)
-            .map_err(|e| vec![e])?
-            .get("heading")
-            .and_then(toml::Value::as_table)
-            .cloned()
-            .ok_or_else(|| vec!["settings.toml: missing [heading] table".to_owned()])?
+    let filename = if root.join("settings.toml").exists() {
+        "settings.toml"
     } else {
-        read_toml(&root.join("project.toml")).map_err(|e| vec![e])?
+        "project.toml"
     };
+    let mut table = read_toml(&root.join(filename)).map_err(|e| vec![e])?;
+    if filename == "settings.toml" {
+        table = table
+            .remove("heading")
+            .and_then(|value| value.as_table().cloned())
+            .ok_or_else(|| vec!["settings.toml: missing [heading] table".to_owned()])?;
+    }
     let mut errors = Vec::new();
     let name = string_field(&table, "name", &mut errors);
     if let Some(name) = &name
         && let Err(error) = validate_name(name)
     {
-        errors.push(format!("project.toml: {error}"));
+        errors.push(error);
     }
     let version = string_field(&table, "version", &mut errors);
     let description = string_field(&table, "description", &mut errors);
@@ -173,20 +174,23 @@ pub fn read_manifest(root: &Path) -> Result<Manifest, Vec<String>> {
                 .collect()
         });
     if authors.is_none() {
-        errors.push("project.toml: authors must be an array of strings".into());
+        errors.push("authors must be an array of strings".into());
     }
     let professional = match table.get("professional") {
         Some(value) => match value.as_bool() {
             Some(value) => value,
             None => {
-                errors.push("project.toml: professional must be a boolean".into());
+                errors.push("professional must be a boolean".into());
                 false
             }
         },
         None => false,
     };
     if !errors.is_empty() {
-        return Err(errors);
+        return Err(errors
+            .into_iter()
+            .map(|error| format!("{filename}: {error}"))
+            .collect());
     }
     Ok(Manifest {
         name: name.unwrap(),
@@ -203,7 +207,7 @@ fn string_field(table: &toml::Table, field: &str, errors: &mut Vec<String>) -> O
         .and_then(toml::Value::as_str)
         .map(str::to_owned);
     if value.is_none() {
-        errors.push(format!("project.toml: {field} must be a string"));
+        errors.push(format!("{field} must be a string"));
     }
     value
 }
@@ -365,6 +369,31 @@ mod tests {
                 vec![]
             }))
             .is_err()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manifest_field_errors_identify_the_selected_file() {
+        let root = temp();
+        fs::create_dir_all(&root).unwrap();
+        let invalid = "name='CON'\nversion=7\ndescription=7\nauthors=7\nprofessional=7\n";
+        fs::write(root.join("project.toml"), invalid).unwrap();
+        let legacy = read_manifest(&root).unwrap_err();
+        assert_eq!(legacy.len(), 5);
+        assert!(
+            legacy
+                .iter()
+                .all(|error| error.starts_with("project.toml: "))
+        );
+        fs::write(root.join("settings.toml"), format!("[heading]\n{invalid}")).unwrap();
+        let settings = read_manifest(&root).unwrap_err();
+        assert_eq!(
+            settings,
+            legacy
+                .iter()
+                .map(|error| error.replacen("project.toml:", "settings.toml:", 1))
+                .collect::<Vec<_>>()
         );
         fs::remove_dir_all(root).unwrap();
     }
