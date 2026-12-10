@@ -260,6 +260,29 @@ pub fn gc_source(source: String, config: Option<&Config>, portable: bool) -> Str
                 source = source.replace(&format!("    call {prefix}{operation}\n"), "");
             }
         }
+        let mut skipping_wrapper = false;
         source
+            .lines()
+            .filter(|line| {
+                if !line.starts_with(' ') && line.ends_with(':') {
+                    skipping_wrapper = line.starts_with("ad_linux_gc_");
+                }
+                !skipping_wrapper
+                    && !line.contains("extern ad_gc_")
+                    && !line.contains("extern _ad_gc_")
+            })
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod native_gc_tests {
+    #[test]
+    fn disabled_gc_has_no_symbols_or_wrappers() {
+        let source = include_str!("runtime-linux.asm").to_owned();
+        let output = super::gc_source(source, None, false);
+        assert!(!output.contains("ad_gc_"));
+        assert!(!output.contains("ad_linux_gc_"));
     }
 }

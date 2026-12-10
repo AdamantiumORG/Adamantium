@@ -7,9 +7,12 @@ mod functions;
 mod lists;
 mod operators;
 mod runtime_calls;
+mod runtime_selection;
+mod standalone;
 mod statements;
 
 pub use entry::assembly_entry;
+pub use standalone::assembly as standalone_assembly;
 
 use adamantium_ir::typed::{
     ArithmeticOperator as Operator, ComparisonOperator as Comparison, LogicalOperator,

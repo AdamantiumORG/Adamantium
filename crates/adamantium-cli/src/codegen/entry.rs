@@ -1,6 +1,12 @@
 use super::*;
 
-fn cli_entry(function: &Function) -> String {
+fn cli_entry(function: &Function, optimize: bool) -> String {
+    if optimize && function.parameters == 0 {
+        return format!(
+            "ad_cli_main:\n    sub rsp, 40\n    call ad_fun_{}\n    add rsp, 40\n    ret\n",
+            function.name
+        );
+    }
     let count = function.parameters;
     let output_size = count.max(1) * 16;
     let frame = (output_size + 63) / 16 * 16;
@@ -28,6 +34,9 @@ fn cli_entry(function: &Function) -> String {
 }
 
 pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String {
+    if optimize && let Some(assembly) = super::standalone_assembly(program, entry) {
+        return assembly;
+    }
     let runtime = if cfg!(target_os = "linux") {
         include_str!("../runtime-linux.asm")
     } else if cfg!(target_os = "macos") {
@@ -57,7 +66,7 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
         .iter()
         .find(|function| function.name == entry)
         .expect("checked entry function must exist");
-    generator.emit(cli_entry(main));
+    generator.emit(cli_entry(main, optimize));
     for function in &program.functions {
         generator.function(function);
     }
@@ -80,8 +89,10 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
         }
         generator.text.push_str("    db 0\n");
     }
-    generator.text.push_str("ad_argument_specs:\n");
-    if main.parameters == 0 {
+    if !optimize || main.parameters != 0 {
+        generator.text.push_str("ad_argument_specs:\n");
+    }
+    if !optimize && main.parameters == 0 {
         generator.text.push_str("    dq 0\n");
     }
     for (index, (name, ty)) in main
@@ -134,6 +145,11 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
                 &format!("call {linux_name}"),
             );
         }
+        generator.text.push_str(&generated);
+    }
+    if optimize {
+        let generated = generator.text.split_off(runtime_length);
+        generator.text = super::runtime_selection::select(runtime, &generated);
         generator.text.push_str(&generated);
     }
     if optimize {

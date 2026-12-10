@@ -7,6 +7,7 @@ mod memory_analysis;
 mod native_target;
 mod optimizer;
 mod packages;
+mod standalone_link;
 mod syntax;
 mod typed;
 #[allow(dead_code)]
@@ -1045,11 +1046,6 @@ fn emit_configured(
     } else {
         "libadamantium_runtime.a"
     });
-    let runtime_bytes = include_bytes!(concat!(env!("OUT_DIR"), "/runtime.lib"));
-    if runtime_bytes.is_empty() {
-        return Err("this compiler build has no runtime for its host target".into());
-    }
-    fs::write(&runtime, runtime_bytes).map_err(|e| e.to_string())?;
     let optimized = match config {
         Some(config) => optimizer::optimize_with_inlining(
             statements.clone(),
@@ -1060,6 +1056,11 @@ fn emit_configured(
         None => optimizer::optimize(statements.clone(), entry, level),
     }?;
     if portable {
+        let runtime_bytes = include_bytes!(concat!(env!("OUT_DIR"), "/runtime.lib"));
+        if runtime_bytes.is_empty() {
+            return Err("this compiler build has no runtime for its host target".into());
+        }
+        fs::write(&runtime, runtime_bytes).map_err(|e| e.to_string())?;
         let source = target.join(format!("{output_name}.c"));
         fs::write(
             &source,
@@ -1095,19 +1096,16 @@ fn emit_configured(
         return Ok(exe);
     }
 
-    fs::write(
-        &asm,
-        configured_build::gc_source(
-            codegen::assembly_entry(
-                &optimized,
-                entry,
-                config.map_or(level.optimizes_assembly(), |config| config.flag("peephole")),
-            ),
-            config,
-            false,
-        ),
-    )
-    .map_err(|e| e.to_string())?;
+    let optimize_assembly =
+        config.map_or(level.optimizes_assembly(), |config| config.flag("peephole"));
+    let standalone = optimize_assembly
+        .then(|| codegen::standalone_assembly(&optimized, entry))
+        .flatten();
+    let runtime_free = standalone.is_some();
+    let assembly =
+        standalone.unwrap_or_else(|| codegen::assembly_entry(&optimized, entry, optimize_assembly));
+    fs::write(&asm, configured_build::gc_source(assembly, config, false))
+        .map_err(|e| e.to_string())?;
     if config.is_some_and(|c| c.text("emit") == "assembly") {
         return Ok(asm);
     }
@@ -1127,7 +1125,16 @@ fn emit_configured(
     if config.is_some_and(|c| c.text("emit") == "object") {
         return Ok(obj);
     }
-    link_configured(&target, project_name, &obj, &runtime, &exe, config)?;
+    if runtime_free {
+        standalone_link::link(&obj, &exe, config)?;
+    } else {
+        let runtime_bytes = include_bytes!(concat!(env!("OUT_DIR"), "/runtime.lib"));
+        if runtime_bytes.is_empty() {
+            return Err("this compiler build has no runtime for its host target".into());
+        }
+        fs::write(&runtime, runtime_bytes).map_err(|e| e.to_string())?;
+        link_configured(&target, project_name, &obj, &runtime, &exe, config)?;
+    }
     Ok(exe)
 }
 

@@ -857,3 +857,102 @@ fn random_namespace_preserves_number_and_list_types() {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn standalone_constant_printing_matches_runtime_bytes() {
+    for (body, expected) in [
+        (
+            r#"print.newline("Hello world!");"#,
+            b"Hello world!\r\n".as_slice(),
+        ),
+        (
+            r#"print.sameline("a"); print.newline("b");"#,
+            b"ab\r\n".as_slice(),
+        ),
+        (
+            r#"print.sameline(""); print.newline("");"#,
+            b"\r\n".as_slice(),
+        ),
+        ("print.newline(\"界🦀\");", "界🦀\r\n".as_bytes()),
+        (r#"print.newline("a\nb");"#, b"a\nb\r\n".as_slice()),
+    ] {
+        let program = checked(&format!("fun main() {{ {body} }}")).unwrap();
+        let assembly = crate::codegen::assembly_entry(&program, "main", true);
+        assert!(assembly.contains("global _start"), "{assembly}");
+        assert!(!assembly.contains("extern "), "{assembly}");
+        let directory = std::env::temp_dir().join(format!("ad-native-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("main.asm");
+        let object = directory.join("main.o");
+        let executable = directory.join("main");
+        std::fs::write(&source, assembly).unwrap();
+        assert!(
+            std::process::Command::new("nasm")
+                .args(["-f", "elf64"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("cc")
+                .args(["-nostdlib", "-no-pie"])
+                .arg(&object)
+                .arg("-o")
+                .arg(&executable)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let output = std::process::Command::new(&executable).output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, expected);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
+fn runtime_operations_keep_the_runtime_backend() {
+    for source in [
+        r#"fun main() { var x="x"; print.newline(x); }"#,
+        "fun main() { var x=List[1,2]; print.newline(x[0]); }",
+        "fun main() { var x=input(); print.newline(x); }",
+        "fun main() { var x=try { panic(\"error\"); }; print.newline(x); }",
+        "fun main(name:string) { print.newline(name); }",
+    ] {
+        let program = checked(source).unwrap();
+        let assembly = crate::codegen::assembly_entry(&program, "main", true);
+        assert!(!assembly.contains("global _start"), "{source}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn runtime_backend_omits_unused_abi_wrappers() {
+    let program = checked("fun main() { print.newline(42); }").unwrap();
+    let assembly = crate::codegen::assembly_entry(&program, "main", true);
+    assert!(!assembly.contains("ad_linux_input:"));
+    assert!(!assembly.contains("extern ad_input\n"));
+    assert!(assembly.contains("ad_linux_print:"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn standalone_exit_uses_the_requested_status() {
+    let program = checked("fun main() { exit(code=23); }").unwrap();
+    let assembly = crate::codegen::assembly_entry(&program, "main", true);
+    assert!(assembly.contains("global _start"));
+    assert!(assembly.contains("mov edi, 23\n    mov eax, 60\n    syscall"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn optimized_parameterless_entry_skips_cli_parsing() {
+    let program = checked("fun main() { print.newline(42); }").unwrap();
+    let assembly = crate::codegen::assembly_entry(&program, "main", true);
+    assert!(!assembly.contains("ad_parse_arguments"));
+    assert!(!assembly.contains("ad_argument_specs"));
+}
