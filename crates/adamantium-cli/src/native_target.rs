@@ -28,7 +28,6 @@ pub fn build(root: &Path, config: &build_config::Config) -> Result<PathBuf, Stri
             "-std=c11",
             "-ffreestanding",
             "-fno-strict-aliasing",
-            optimization_flag(level),
             "-c",
         ])
         .arg(&source)

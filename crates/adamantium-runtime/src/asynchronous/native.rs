@@ -86,7 +86,8 @@ fn export(value: Owned) -> Result<Value, String> {
         Owned::Scalar(_, value) => value,
         Owned::String(value) => types::managed_string(value.as_bytes().into()),
         Owned::Handle(value) => types::managed_resource(value),
-        Owned::Object(_, fields) => {
+        Owned::Object(_, ref fields) | Owned::List(ref fields) => {
+            let list = matches!(value, Owned::List(_));
             let fields = fields
                 .lock()
                 .unwrap()
@@ -95,20 +96,7 @@ fn export(value: Owned) -> Result<Value, String> {
                 .map(export)
                 .collect::<Result<Vec<_>, _>>()?;
             Value {
-                lo: types::managed_object(fields.into_boxed_slice()) as u64,
-                hi: 0,
-            }
-        }
-        Owned::List(fields) => {
-            let fields = fields
-                .lock()
-                .unwrap()
-                .clone()
-                .into_iter()
-                .map(export)
-                .collect::<Result<Vec<_>, _>>()?;
-            Value {
-                hi: fields.len() as u64,
+                hi: if list { fields.len() as u64 } else { 0 },
                 lo: types::managed_object(fields.into_boxed_slice()) as u64,
             }
         }
@@ -188,11 +176,12 @@ pub(crate) unsafe fn evaluate(request: &crate::Request) -> Result<Value, String>
         });
     } else if name == "$async.send" {
         let channel = unsafe { import(args[0], Type::Channel(Type::None.id()), &program, 0)? };
-        let Handle::Channel(handle) = &*channel.handle()? else {
+        let Handle::Channel(handle) = channel.handle()? else {
             return Err("expected channel".into());
         };
-        owned.push(channel.clone());
-        owned.push(unsafe { import(args[1], handle.ty, &program, 0)? });
+        let ty = handle.ty;
+        owned.push(channel);
+        owned.push(unsafe { import(args[1], ty, &program, 0)? });
     } else {
         for arg in args {
             let ty = if matches!(name.as_str(), "$async.sleep" | "$async.configure")

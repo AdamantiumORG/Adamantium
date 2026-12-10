@@ -18,9 +18,6 @@ struct State<T> {
     receiving: HashMap<WaiterId, Waker>,
 }
 impl<T> State<T> {
-    fn register(waiters: &mut HashMap<WaiterId, Waker>, id: WaiterId, waker: &Waker) {
-        waiters.insert(id, waker.clone());
-    }
     fn id(&mut self) -> WaiterId {
         self.next_id += 1;
         self.next_id
@@ -114,8 +111,7 @@ impl<T: Send + 'static> Sender<T> {
     pub fn send(&self, value: T) -> SendFuture<T> {
         let id = self.state.lock().unwrap().id();
         SendFuture {
-            _owner: self.clone(),
-            state: self.state.clone(),
+            sender: self.clone(),
             id,
             value: Some(value),
         }
@@ -130,8 +126,7 @@ impl<T: Send + 'static> Receiver<T> {
     pub fn receive(&self) -> Receive<T> {
         let id = self.state.lock().unwrap().id();
         Receive {
-            _owner: self.clone(),
-            state: self.state.clone(),
+            receiver: self.clone(),
             id,
         }
     }
@@ -172,8 +167,7 @@ impl<T: Send + 'static> Drop for Receiver<T> {
 
 /// Dropping a pending send retracts its waiter and drops its unsent message.
 pub struct SendFuture<T: std::marker::Send + 'static> {
-    _owner: Sender<T>,
-    state: Arc<Mutex<State<T>>>,
+    sender: Sender<T>,
     id: WaiterId,
     value: Option<T>,
 }
@@ -182,7 +176,7 @@ impl<T: std::marker::Send + 'static> Future for SendFuture<T> {
     type Output = Result<()>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let mut state = this.state.lock().unwrap();
+        let mut state = this.sender.state.lock().unwrap();
         if state.closed {
             state.sending.remove(&this.id);
             return Poll::Ready(Err(Error::new("async.send", "channel closed")));
@@ -191,7 +185,7 @@ impl<T: std::marker::Send + 'static> Future for SendFuture<T> {
             .capacity
             .is_some_and(|capacity| state.messages.len() >= capacity)
         {
-            State::<T>::register(&mut state.sending, this.id, cx.waker());
+            state.sending.insert(this.id, cx.waker().clone());
             return Poll::Pending;
         }
         state
@@ -206,18 +200,17 @@ impl<T: std::marker::Send + 'static> Future for SendFuture<T> {
 }
 impl<T: std::marker::Send + 'static> Drop for SendFuture<T> {
     fn drop(&mut self) {
-        self.state.lock().unwrap().sending.remove(&self.id);
+        self.sender.state.lock().unwrap().sending.remove(&self.id);
     }
 }
 pub struct Receive<T: std::marker::Send + 'static> {
-    _owner: Receiver<T>,
-    state: Arc<Mutex<State<T>>>,
+    receiver: Receiver<T>,
     id: WaiterId,
 }
 impl<T: std::marker::Send + 'static> Future for Receive<T> {
     type Output = Result<Option<T>>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.receiver.state.lock().unwrap();
         if let Some(value) = state.messages.pop_front() {
             state.receiving.remove(&self.id);
             let wakers = state.sending.drain().map(|(_, w)| w).collect();
@@ -229,13 +222,18 @@ impl<T: std::marker::Send + 'static> Future for Receive<T> {
             state.receiving.remove(&self.id);
             return Poll::Ready(Ok(None));
         }
-        State::<T>::register(&mut state.receiving, self.id, cx.waker());
+        state.receiving.insert(self.id, cx.waker().clone());
         Poll::Pending
     }
 }
 impl<T: std::marker::Send + 'static> Drop for Receive<T> {
     fn drop(&mut self) {
-        self.state.lock().unwrap().receiving.remove(&self.id);
+        self.receiver
+            .state
+            .lock()
+            .unwrap()
+            .receiving
+            .remove(&self.id);
     }
 }
 

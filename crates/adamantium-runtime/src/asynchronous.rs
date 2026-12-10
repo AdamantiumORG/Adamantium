@@ -95,9 +95,9 @@ impl Owned {
             _ => Err("expected a List".into()),
         }
     }
-    fn handle(&self) -> Result<Arc<Handle>, String> {
+    fn handle(&self) -> Result<&Handle, String> {
         match self {
-            Self::Handle(h) => Ok(h.clone()),
+            Self::Handle(h) => Ok(h.as_ref()),
             _ => Err("expected an async handle".into()),
         }
     }
@@ -313,7 +313,7 @@ struct Actor {
     task: Arc<LanguageTask>,
 }
 fn task(value: &Owned) -> Result<Arc<LanguageTask>, String> {
-    match &*value.handle()? {
+    match value.handle()? {
         Handle::Task(task) => Ok(task.clone()),
         Handle::Actor(actor) => Ok(actor.task.clone()),
         _ => Err("expected Task handle".into()),
@@ -381,8 +381,7 @@ fn immediate(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outcome {
             return Ok(args[0].clone());
         }
         "$async.close" => {
-            let handle = args[0].handle()?;
-            let Handle::Channel(channel) = &*handle else {
+            let Handle::Channel(channel) = args[0].handle()? else {
                 return Err("expected channel".into());
             };
             channel.sender.close();
@@ -470,8 +469,7 @@ fn immediate(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outcome {
         }))));
     }
     if let Some(name) = name.strip_prefix("$async.listen.") {
-        let handle = args[0].handle()?;
-        let Handle::Actor(actor) = &*handle else {
+        let Handle::Actor(actor) = args[0].handle()? else {
             return Err("listener requires actor address".into());
         };
         let arguments = args[1..]
@@ -523,8 +521,7 @@ async fn intrinsic(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outc
         }
         "$async.current_task" => Owned::number(host::current_task().unwrap_or(0)),
         "$async.send" => {
-            let handle = args[0].handle()?;
-            let Handle::Channel(channel) = &*handle else {
+            let Handle::Channel(channel) = args[0].handle()? else {
                 return Err("expected channel".into());
             };
             channel
@@ -535,8 +532,7 @@ async fn intrinsic(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outc
             Owned::none()
         }
         "$async.receive" => {
-            let handle = args[0].handle()?;
-            let Handle::Channel(channel) = &*handle else {
+            let Handle::Channel(channel) = args[0].handle()? else {
                 return Err("expected channel".into());
             };
             let value = channel
@@ -575,8 +571,7 @@ async fn intrinsic(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outc
             if args.is_empty() {
                 return Err("global runtime shutdown must be called from main".into());
             }
-            let handle = args[0].handle()?;
-            let Handle::Actor(actor) = &*handle else {
+            let Handle::Actor(actor) = args[0].handle()? else {
                 return Err("expected actor".into());
             };
             actor.sender.close();

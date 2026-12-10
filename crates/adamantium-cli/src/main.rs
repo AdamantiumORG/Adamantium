@@ -1079,12 +1079,13 @@ fn emit_configured(
         }
         compiler
             .args(["-std=c11", "-fno-strict-aliasing", "-c"])
-            .arg(native_target::optimization_flag(level))
             .arg(&source)
             .arg("-o")
             .arg(&obj);
         if let Some(config) = config {
             configured_build::compiler_options(&mut compiler, config);
+        } else {
+            compiler.arg(native_target::optimization_flag(level));
         }
         configured_build::object(&mut compiler, "portable C compiler", &source, &obj, config)?;
         if config.is_some_and(|c| c.text("emit") == "object") {
