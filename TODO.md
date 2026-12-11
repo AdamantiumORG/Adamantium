@@ -1222,17 +1222,17 @@ Create the official standard library.
 
 # 49. Developer Experience
 
-* [ ] VS Code syntax highlighting
-* [ ] VS Code language extension
-* [ ] Language Server Protocol (LSP)
-* [ ] Autocomplete
-* [ ] Go-to-definition
-* [ ] Find references
-* [ ] Rename symbol
-* [ ] Diagnostics
-* [ ] Formatting
-* [ ] Code snippets
-* [ ] Debugging support
+* [x] VS Code syntax highlighting
+* [x] VS Code language extension
+* [x] Language Server Protocol (LSP)
+* [x] Autocomplete
+* [x] Go-to-definition
+* [x] Find references
+* [x] Rename symbol
+* [x] Diagnostics
+* [x] Formatting
+* [x] Code snippets
+* [x] Debugging support
 * [ ] Integrated test runner
 
 ---
