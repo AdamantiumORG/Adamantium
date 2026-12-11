@@ -105,7 +105,7 @@ fn rejects_invalid_access_with_specific_diagnostics() {
         "print.newline((1).field);",
     ] {
         let error = parse(&format!("fun main() {{ {body} }}"))
-            .and_then(|program| crate::typed::check(&program).map(|_| ()))
+            .and_then(|program| adamantium_semantics::mature::check(&program).map(|_| ()))
             .unwrap_err();
         assert!(error.contains("invalid access"), "{body}: {error}");
     }

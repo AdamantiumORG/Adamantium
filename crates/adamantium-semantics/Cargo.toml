@@ -10,3 +10,4 @@ adamantium-hir = { path = "../adamantium-hir" }
 adamantium-parser = { path = "../adamantium-parser" }
 adamantium-types = { path = "../adamantium-types" }
 adamantium-diagnostics = { path = "../adamantium-diagnostics" }
+adamantium-ir = { path = "../adamantium-ir" }

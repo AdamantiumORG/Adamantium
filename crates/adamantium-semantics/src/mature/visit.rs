@@ -1,12 +1,12 @@
 use super::{Expression, Instruction, Kind};
 
-pub(crate) trait Visitor {
+pub trait Visitor {
     fn statement(&mut self, _statement: &Instruction) {}
     fn expression(&mut self, _expression: &Expression) {}
     fn leave_statement(&mut self, _statement: &Instruction) {}
 }
 
-pub(crate) fn visit_block(block: &[Instruction], visitor: &mut impl Visitor) {
+pub fn visit_block(block: &[Instruction], visitor: &mut impl Visitor) {
     for statement in block {
         visitor.statement(statement);
         match statement {
@@ -63,7 +63,7 @@ pub(crate) fn visit_block(block: &[Instruction], visitor: &mut impl Visitor) {
     }
 }
 
-pub(crate) fn visit_expression(e: &Expression, visitor: &mut impl Visitor) {
+pub fn visit_expression(e: &Expression, visitor: &mut impl Visitor) {
     visitor.expression(e);
     match &e.kind {
         Kind::Negate(a)

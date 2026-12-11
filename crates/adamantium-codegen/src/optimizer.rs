@@ -1,5 +1,5 @@
 mod analysis;
-pub(crate) mod architecture;
+pub mod architecture;
 mod dataflow;
 mod inline;
 mod unroll;

@@ -1,6 +1,6 @@
 # Code generation
 
-`src/codegen` converts `adamantium_ir::typed::Program<Type, Value>` into x86-64 NASM source. It does not parse source text or resolve names. Typed IR operators and instructions are target-independent; register selection, stack layout, calling conventions, and assembly syntax belong to the backend.
+`adamantium-codegen/src/codegen` converts `adamantium_ir::typed::Program<Type, Value>` into x86-64 NASM source. It does not parse source text or resolve names. Typed IR operators and instructions are target-independent; register selection, stack layout, calling conventions, and assembly syntax belong to the backend.
 
 ```text
 codegen/
@@ -19,7 +19,7 @@ codegen/
 
 Every Adamantium value occupies a 16-byte slot. The generator tracks temporary slots and calculates the largest stack frame used by each function. Typed expressions leave their value in `rax` and `rdx`. Runtime failures branch to the active error target.
 
-Windows, Linux, and Intel macOS share generated logic. `entry.rs` maps runtime calls to System V ABI wrappers for Linux and macOS. Platform-specific assembly remains in `src/runtime-windows.asm`, `src/runtime-linux.asm`, and `src/runtime-macos.asm`.
+Windows, Linux, and Intel macOS share generated logic. `entry.rs` maps runtime calls to System V ABI wrappers for Linux and macOS. Platform-specific assembly remains in `adamantium-codegen/src/runtime-windows.asm`, `adamantium-codegen/src/runtime-linux.asm`, and `adamantium-codegen/src/runtime-macos.asm`.
 
 Expression and statement modules dispatch typed IR nodes to focused lowering modules. Runtime request layout remains in `runtime_calls.rs`, while target-specific call-name and ABI adaptation remains in `entry.rs` and the platform runtime assembly files.
 
@@ -66,3 +66,7 @@ symbols. With collection disabled, NASM output removes GC calls, external
 symbols and adapters. Collection-enabled runtime programs retain their roots and
 safepoints. The portable C backend, including ARM64 targets, keeps its existing
 runtime-based path.
+
+The production x86-64/AMD64 backend is exposed as `adamantium_codegen::x86_64`;
+optimization passes are exposed as `adamantium_codegen::optimizer`. Both are
+owned by the library and consumed by the CLI.

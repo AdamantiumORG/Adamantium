@@ -1,15 +1,13 @@
 #[path = "async_check.rs"]
 mod async_check;
-pub(crate) mod visit;
+pub mod visit;
 use adamantium_types::collections::{
     CollectionOperation, collection_types, hashable, supported_value,
 };
 use std::collections::{HashMap, HashSet};
-#[cfg(test)]
-#[path = "typed_tests.rs"]
-mod tests;
+
 use crate::{
-    syntax::{self, ClassDefinition, Comparison, Expr, LogicalOperator, Operator, Statement},
+    syntax::{self, ClassDefinition, Comparison, Expr, Operator, Statement},
     types::{self, Type, Value},
 };
 
@@ -22,7 +20,6 @@ pub type PackageFunction = adamantium_ir::typed::PackageFunction<Type>;
 pub type ClassInfo = adamantium_ir::typed::Class<Type>;
 pub type ClassFieldInfo = adamantium_ir::typed::ClassField<Type>;
 
-#[cfg(test)]
 pub fn check_diagnostic(
     program: &syntax::Program,
     source: &str,
@@ -153,39 +150,6 @@ fn type_error_location<'a>(source: &str, error: &'a str) -> Option<(adamantium_i
     ))
 }
 
-impl From<Operator> for adamantium_ir::typed::ArithmeticOperator {
-    fn from(operator: Operator) -> Self {
-        match operator {
-            Operator::Add => Self::Add,
-            Operator::Subtract => Self::Subtract,
-            Operator::Multiply => Self::Multiply,
-            Operator::Divide => Self::Divide,
-            Operator::Remainder => Self::Remainder,
-        }
-    }
-}
-
-impl From<Comparison> for adamantium_ir::typed::ComparisonOperator {
-    fn from(operator: Comparison) -> Self {
-        match operator {
-            Comparison::Equal => Self::Equal,
-            Comparison::NotEqual => Self::NotEqual,
-            Comparison::Less => Self::Less,
-            Comparison::LessEqual => Self::LessEqual,
-            Comparison::Greater => Self::Greater,
-            Comparison::GreaterEqual => Self::GreaterEqual,
-        }
-    }
-}
-
-impl From<LogicalOperator> for adamantium_ir::typed::LogicalOperator {
-    fn from(operator: LogicalOperator) -> Self {
-        match operator {
-            LogicalOperator::And => Self::And,
-            LogicalOperator::Or => Self::Or,
-        }
-    }
-}
 struct Signature {
     asynchronous: bool,
     parameters: Vec<Type>,
@@ -203,7 +167,6 @@ pub(crate) struct Checker<'a> {
     removed: HashSet<usize>,
 }
 
-#[cfg(test)]
 pub fn check(program: &syntax::Program) -> Result<Program, String> {
     check_with_mismatch(
         program,

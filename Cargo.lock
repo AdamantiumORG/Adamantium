@@ -6,7 +6,9 @@ version = 4
 name = "adamantium-ast"
 version = "0.1.0"
 dependencies = [
+ "adamantium-ir",
  "adamantium-lexer",
+ "adamantium-types",
 ]
 
 [[package]]
@@ -21,7 +23,9 @@ dependencies = [
  "adamantium-lexer",
  "adamantium-linker",
  "adamantium-packages",
+ "adamantium-parser",
  "adamantium-project",
+ "adamantium-semantics",
  "adamantium-testing",
  "adamantium-types",
  "adamantium-wasm",
@@ -34,7 +38,10 @@ dependencies = [
 name = "adamantium-codegen"
 version = "0.1.0"
 dependencies = [
+ "adamantium-diagnostics",
  "adamantium-ir",
+ "adamantium-parser",
+ "adamantium-semantics",
  "adamantium-types",
 ]
 
@@ -148,7 +155,11 @@ name = "adamantium-parser"
 version = "0.1.0"
 dependencies = [
  "adamantium-ast",
+ "adamantium-diagnostics",
+ "adamantium-ir",
  "adamantium-lexer",
+ "adamantium-semantics",
+ "adamantium-types",
 ]
 
 [[package]]
@@ -178,6 +189,7 @@ version = "0.1.0"
 dependencies = [
  "adamantium-diagnostics",
  "adamantium-hir",
+ "adamantium-ir",
  "adamantium-lexer",
  "adamantium-parser",
  "adamantium-types",

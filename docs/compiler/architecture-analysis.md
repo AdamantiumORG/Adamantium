@@ -57,7 +57,7 @@ module rather than adding configuration surface prematurely.
 
 ## Extension
 
-The implementation is `adamantium-cli/src/optimizer/architecture.rs`. It reuses
+The implementation is `adamantium-codegen/src/optimizer/architecture.rs`. It reuses
 `optimizer::analysis::Visitor` for metrics and dependencies. Extend the pure
 predicate allowlist only with a proof that evaluation cannot fail, allocate,
 observe aliases, change lifetime or perform side effects. Keep analysis separate

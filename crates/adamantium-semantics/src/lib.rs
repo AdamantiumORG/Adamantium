@@ -95,3 +95,8 @@ pub fn type_check(
             .collect(),
     }
 }
+
+use adamantium_parser::mature as syntax;
+use adamantium_types as types;
+/// Production semantic and type checker.
+pub mod mature;

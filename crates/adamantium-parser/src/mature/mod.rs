@@ -1,4 +1,4 @@
-mod ast;
+use adamantium_ast::mature as ast;
 mod async_syntax;
 mod diagnostics;
 mod lexer;
@@ -9,7 +9,6 @@ mod tokens;
 pub use ast::*;
 #[allow(unused_imports)]
 pub use diagnostics::{DiagnosticReport, LocatedDiagnostic, Position};
-#[cfg(test)]
 pub use parser::parse_modules;
 #[allow(unused_imports)]
 pub use parser::parse_modules_with_report;
@@ -50,10 +49,9 @@ pub fn validate_professional(source: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-use crate::types::Type;
+use adamantium_types::Type;
 #[cfg(test)]
 use lexer::lex;
-#[cfg(test)]
 pub use parser::parse;
 
 #[cfg(test)]

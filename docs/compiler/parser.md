@@ -1,14 +1,13 @@
 # Parser
 
-The Adamantium frontend is organized under `src/syntax`:
+The Adamantium frontend is organized under `crates/adamantium-parser/src/mature`:
 
 ```text
-syntax/
+mature/
 |-- mod.rs          stable frontend exports and tests
 |-- tokens.rs       token definitions and positioned token aliases
-|-- diagnostics.rs  source positions and parser error formatting
+|-- diagnostics.rs  parser error formatting
 |-- lexer.rs        source text to positioned tokens
-|-- ast.rs          syntax-level expressions, statements and declarations
 `-- parser.rs       parsing, generic expansion, modules and validation
 ```
 
@@ -37,3 +36,7 @@ central parselet definitions rather than through another expression parser.
 Nested blocks have lexical scopes. Names declared in a child block expire at its closing brace, while parent bindings remain accessible. Local variables may shadow parent variables. Classes, enums, traits, type aliases, and imported symbols have protected namespace rules.
 
 Module combination and generic expansion remain in `parser.rs` because they currently share parser state and token rewriting. They can be extracted after those stages receive independent input and output contracts.
+
+The production AST lives in `adamantium_ast::mature`, with source positions in
+`adamantium_ast::source`. Production parsing is exposed as
+`adamantium_parser::mature`; the CLI imports this API directly.

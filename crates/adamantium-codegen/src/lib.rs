@@ -133,3 +133,18 @@ pub fn llvm_object_command(
         .arg(output);
     command
 }
+
+#[cfg(test)]
+use adamantium_parser::mature as syntax;
+use adamantium_semantics::mature as typed;
+use adamantium_types as types;
+/// Production x86-64 (AMD64) assembly generator.
+pub mod codegen;
+pub use codegen as x86_64;
+/// Production optimization passes, including program structure analysis.
+pub mod optimizer;
+#[cfg(test)]
+mod typed_tests;
+
+/// Linux runtime assembly shared with native build configuration.
+pub const LINUX_RUNTIME: &str = include_str!("runtime-linux.asm");

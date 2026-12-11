@@ -1,21 +1,4 @@
-#[derive(Clone, Copy, Debug)]
-pub struct Position {
-    pub(super) module: usize,
-    pub span: adamantium_ir::Span,
-    pub(super) line: usize,
-    pub(super) column: usize,
-}
-impl Position {
-    pub fn error(self, message: impl std::fmt::Display) -> String {
-        format!("{}:{}: {message}", self.line, self.column)
-    }
-    pub fn module(self) -> usize {
-        self.module
-    }
-    pub fn line(self) -> usize {
-        self.line
-    }
-}
+pub use adamantium_ast::source::Position;
 
 /// A semantic parser diagnostic retains the module that owns its byte spans.
 pub struct LocatedDiagnostic {

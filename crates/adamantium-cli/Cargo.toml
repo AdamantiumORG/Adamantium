@@ -10,6 +10,8 @@ name = "adamantium"
 path = "src/main.rs"
 
 [dependencies]
+adamantium-parser = { path = "../adamantium-parser" }
+adamantium-semantics = { path = "../adamantium-semantics" }
 adamantium-lexer = { path = "../adamantium-lexer" }
 adamantium-codegen = { path = "../adamantium-codegen" }
 adamantium-compiler = { path = "../adamantium-compiler" }

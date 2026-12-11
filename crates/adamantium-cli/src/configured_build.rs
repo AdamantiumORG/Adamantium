@@ -280,7 +280,7 @@ pub fn gc_source(source: String, config: Option<&Config>, portable: bool) -> Str
 mod native_gc_tests {
     #[test]
     fn disabled_gc_has_no_symbols_or_wrappers() {
-        let source = include_str!("runtime-linux.asm").to_owned();
+        let source = adamantium_codegen::LINUX_RUNTIME.to_owned();
         let output = super::gc_source(source, None, false);
         assert!(!output.contains("ad_gc_"));
         assert!(!output.contains("ad_linux_gc_"));

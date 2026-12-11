@@ -1,4 +1,4 @@
-use crate::types::Type;
+use adamantium_types::Type;
 use std::collections::{HashMap, HashSet};
 
 use super::{ast::*, diagnostics::Position, lexer::lex, tokens::*};
@@ -2643,7 +2643,6 @@ fn module_prefix(module: &str) -> String {
     format!("admod__{}__", module.replace('/', "__"))
 }
 
-#[cfg(test)]
 pub fn parse_modules(files: &[(String, String)]) -> Result<Program, String> {
     parse_modules_with_mode(files, false)
 }
@@ -2967,7 +2966,6 @@ pub fn parse_modules_with_report(
     parse_tokens(combined, professional, files, report)
 }
 
-#[cfg(test)]
 pub fn parse(source: &str) -> Result<Program, String> {
     parse_tokens(
         super::async_syntax::rewrite(lex(source)?)?,

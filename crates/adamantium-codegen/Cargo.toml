@@ -7,3 +7,8 @@ license-file = "../../LICENSE.md"
 [dependencies]
 adamantium-ir = { path = "../adamantium-ir" }
 adamantium-types = { path = "../adamantium-types" }
+adamantium-parser = { path = "../adamantium-parser" }
+adamantium-semantics = { path = "../adamantium-semantics" }
+
+[dev-dependencies]
+adamantium-diagnostics = { path = "../adamantium-diagnostics" }

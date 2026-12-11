@@ -1,14 +1,8 @@
 #![allow(dead_code)]
 
-#[allow(dead_code)]
-mod types {
-    pub use adamantium_types::*;
-}
-#[cfg(test)]
-mod codegen;
 mod diagnostics;
-mod syntax;
-mod typed;
+use adamantium_parser::mature as syntax;
+use adamantium_semantics::mature as typed;
 
 /// Exercises the complete source frontend without performing file-system or
 /// native-toolchain operations. Fuzz targets use this stable boundary.

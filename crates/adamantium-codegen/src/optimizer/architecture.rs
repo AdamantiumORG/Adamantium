@@ -4,7 +4,7 @@ use crate::typed::visit::{Visitor, visit_block};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(crate) struct FunctionReport {
+pub struct FunctionReport {
     pub name: String,
     pub statements: usize,
     pub complexity: usize,
@@ -76,7 +76,7 @@ fn is_control(statement: &Instruction) -> bool {
     )
 }
 
-pub(crate) fn analyze(program: &Program) -> Vec<FunctionReport> {
+pub fn analyze(program: &Program) -> Vec<FunctionReport> {
     program
         .functions
         .iter()
@@ -261,7 +261,7 @@ fn conditions_mut(block: &mut [Instruction], visit: &mut impl FnMut(&mut Express
 }
 
 /// Render advisory findings; architecture findings never reject valid programs.
-pub(crate) fn render(program: &Program) -> String {
+pub fn render(program: &Program) -> String {
     use std::fmt::Write;
     let mut output = String::new();
     for report in analyze(program) {

@@ -1650,9 +1650,9 @@ The goal of this roadmap is to stabilize the current language and compiler befor
 * [x] Give every workspace crate a dedicated integration test suite
 * [x] Test changed crates and their transitive downstream dependents in CI
 * [x] Route production CLI syntax preflight through the extracted recovery parser
-* [ ] Move mature AST construction out of `adamantium-cli`
-* [ ] Move the mature semantic/type checker out of `adamantium-cli`
-* [ ] Move the mature x86-64 generator and optimizer out of `adamantium-cli`
+* [x] Move mature AST construction out of `adamantium-cli`
+* [x] Move the mature semantic/type checker out of `adamantium-cli`
+* [x] Move the mature x86-64 generator and optimizer out of `adamantium-cli`
 
 ---
 

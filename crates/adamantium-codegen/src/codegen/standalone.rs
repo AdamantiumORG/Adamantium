@@ -4,7 +4,7 @@ mod macos;
 mod windows;
 
 use super::*;
-use adamantium_codegen::target::OperatingSystem;
+use crate::target::OperatingSystem;
 
 struct Plan {
     messages: Vec<Vec<u8>>,
@@ -105,7 +105,7 @@ fn assembly_for(program: &Program, entry: &str, os: OperatingSystem) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adamantium_codegen::target::OperatingSystem;
+    use crate::target::OperatingSystem;
 
     #[test]
     fn standalone_assembly_uses_each_platform_abi() {

@@ -1,19 +1,19 @@
 mod build_config;
-mod codegen;
 mod configured_build;
 mod diagnostics;
 mod formatter;
 mod memory_analysis;
 mod native_target;
-mod optimizer;
 mod packages;
 mod standalone_link;
-mod syntax;
-mod typed;
 #[allow(dead_code)]
 mod types {
     pub use adamantium_types::*;
 }
+
+use adamantium_codegen::{optimizer, x86_64 as codegen};
+use adamantium_parser::mature as syntax;
+use adamantium_semantics::mature as typed;
 
 use std::{
     collections::VecDeque,

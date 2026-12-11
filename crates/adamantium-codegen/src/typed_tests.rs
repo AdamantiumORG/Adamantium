@@ -1,4 +1,8 @@
-use super::*;
+use crate::{
+    syntax,
+    typed::*,
+    types::{self, Type, Value},
+};
 
 #[test]
 fn lists_are_homogeneous_and_indexed_by_integers() {
@@ -143,7 +147,7 @@ fn checked(source: &str) -> Result<Program, String> {
 fn exposes_every_type_error_through_the_common_diagnostic_model() {
     let source = "fun main() { var value = 1; value = \"text\"; }";
     let program = syntax::parse(source).unwrap();
-    let diagnostic = match super::check_diagnostic(&program, source) {
+    let diagnostic = match crate::typed::check_diagnostic(&program, source) {
         Ok(_) => panic!("invalid assignment passed type checking"),
         Err(diagnostic) => diagnostic,
     };
@@ -780,7 +784,9 @@ fn bundled_algorithms_load_dependencies_and_check_argument_types() {
 fn assignment_type_mismatch_labels_the_complete_rhs() {
     let source = "fun main() { var value = 1; value = \"text\"; }";
     let program = syntax::parse(source).unwrap();
-    let diagnostic = super::check_diagnostic(&program, source).err().unwrap();
+    let diagnostic = crate::typed::check_diagnostic(&program, source)
+        .err()
+        .unwrap();
     assert_eq!(
         &source[diagnostic.span().start as usize..diagnostic.span().end as usize],
         "\"text\""
@@ -795,7 +801,9 @@ fn assignment_type_mismatch_labels_the_complete_rhs() {
 fn nested_assignment_mismatch_points_to_the_failing_expression() {
     let source = "fun main() { var x = 1; if true { var _y = 0; x = \"no\"; } }";
     let program = syntax::parse(source).unwrap();
-    let diagnostic = super::check_diagnostic(&program, source).err().unwrap();
+    let diagnostic = crate::typed::check_diagnostic(&program, source)
+        .err()
+        .unwrap();
     assert_eq!(
         &source[diagnostic.span().start as usize..diagnostic.span().end as usize],
         "\"no\""
@@ -806,7 +814,9 @@ fn nested_assignment_mismatch_points_to_the_failing_expression() {
 fn negative_decimal_mismatch_retains_expression_location() {
     let source = "fun main() { var x = 1; x = -1.5; }";
     let program = syntax::parse(source).unwrap();
-    let diagnostic = super::check_diagnostic(&program, source).err().unwrap();
+    let diagnostic = crate::typed::check_diagnostic(&program, source)
+        .err()
+        .unwrap();
     assert_eq!(
         &source[diagnostic.span().start as usize..diagnostic.span().end as usize],
         "-1.5"
@@ -823,7 +833,7 @@ fn statement_type_errors_preserve_module_when_expressions_succeed() {
         ),
     ];
     let program = syntax::parse_modules(&sources).unwrap();
-    let located = super::check_module_diagnostic(&program, &sources)
+    let located = crate::typed::check_module_diagnostic(&program, &sources)
         .err()
         .unwrap();
     assert_eq!(located.module, "");

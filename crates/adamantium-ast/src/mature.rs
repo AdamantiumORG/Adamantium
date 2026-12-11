@@ -1,5 +1,5 @@
-use super::diagnostics::Position;
-use crate::types::Type;
+use crate::source::Position;
+use adamantium_types::Type;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Operator {
@@ -155,4 +155,38 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub classes: Vec<ClassDefinition>,
     pub enum_variants: Vec<Vec<String>>,
+}
+
+impl From<Operator> for adamantium_ir::typed::ArithmeticOperator {
+    fn from(operator: Operator) -> Self {
+        match operator {
+            Operator::Add => Self::Add,
+            Operator::Subtract => Self::Subtract,
+            Operator::Multiply => Self::Multiply,
+            Operator::Divide => Self::Divide,
+            Operator::Remainder => Self::Remainder,
+        }
+    }
+}
+
+impl From<Comparison> for adamantium_ir::typed::ComparisonOperator {
+    fn from(operator: Comparison) -> Self {
+        match operator {
+            Comparison::Equal => Self::Equal,
+            Comparison::NotEqual => Self::NotEqual,
+            Comparison::Less => Self::Less,
+            Comparison::LessEqual => Self::LessEqual,
+            Comparison::Greater => Self::Greater,
+            Comparison::GreaterEqual => Self::GreaterEqual,
+        }
+    }
+}
+
+impl From<LogicalOperator> for adamantium_ir::typed::LogicalOperator {
+    fn from(operator: LogicalOperator) -> Self {
+        match operator {
+            LogicalOperator::And => Self::And,
+            LogicalOperator::Or => Self::Or,
+        }
+    }
 }

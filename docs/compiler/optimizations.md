@@ -42,7 +42,7 @@ are heuristics, not a guarantee that every input produces a smaller executable.
 
 ## Architecture and extension points
 
-`crates/adamantium-cli/src/optimizer.rs` owns the pass schedule. The ordered
+`crates/adamantium-codegen/src/optimizer.rs` owns the pass schedule. The ordered
 schedule encodes dependencies: inlining precedes constant propagation, value
 numbering precedes dead-store elimination, and function reachability runs last.
 Each selected pass runs once. `-O0` selects no optional passes.
