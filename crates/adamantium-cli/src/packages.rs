@@ -130,6 +130,9 @@ fn local_package_paths(
     root: &Path,
     package: &Package,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("could not resolve project root: {error}"))?;
     let wasm = root.join(&package.source);
     let wasm = wasm.canonicalize().map_err(|error| {
         format!(
@@ -137,7 +140,7 @@ fn local_package_paths(
             wasm.display()
         )
     })?;
-    if !wasm.starts_with(root) || !wasm.is_file() {
+    if !wasm.starts_with(&root) || !wasm.is_file() {
         return Err(format!(
             "local package '{}' must be a file inside the project",
             package.source
@@ -157,7 +160,7 @@ fn local_package_paths(
             requested_manifest.display()
         )
     })?;
-    if !manifest.starts_with(root) {
+    if !manifest.starts_with(&root) {
         return Err(format!(
             "local package manifest '{}' must remain inside the project",
             manifest.display()
@@ -328,5 +331,35 @@ fn default_value(ty: Type) -> &'static str {
         Type::U32 => "0:u32",
         Type::U64 => "0:u64",
         _ => "None",
+    }
+}
+
+#[cfg(all(test, unix))]
+mod path_tests {
+    use super::*;
+    #[test]
+    fn local_package_paths_accept_relative_project_root() {
+        let root = std::env::current_dir().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "adamantium-relative-package-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("package.wasm"), b"module").unwrap();
+        fs::write(dir.join("package.toml"), b"manifest").unwrap();
+        // Construct a relative path from the current checkout without changing process cwd.
+        let mut relative = std::path::PathBuf::new();
+        for _ in root.components().skip(1) {
+            relative.push("..");
+        }
+        relative.push(dir.strip_prefix("/").unwrap());
+        let package = Package {
+            name: "package".into(),
+            source: "package.wasm".into(),
+            version: "local".into(),
+        };
+        let result = local_package_paths(&relative, &package);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok(), "{result:?}");
     }
 }

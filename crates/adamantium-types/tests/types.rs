@@ -83,3 +83,35 @@ fn nested_optionals_preserve_absent_and_zero_inner_values() {
     assert_eq!(display(inner_zero, outer).unwrap(), "0");
     assert_eq!(display(inner_none, outer).unwrap(), "None");
 }
+
+#[test]
+fn optional_strings_compare_contents_and_presence() {
+    use adamantium_types::{Type, Value, operation, optional_string};
+    let ty = Type::Optional(Type::String.id());
+    let a = optional_string(b"hello".to_vec().into_boxed_slice());
+    let b = optional_string(b"hello".to_vec().into_boxed_slice());
+    let c = optional_string(b"world".to_vec().into_boxed_slice());
+    for (left, right, equal) in [
+        (a, b, 1),
+        (a, c, 0),
+        (a, Value::default(), 0),
+        (Value::default(), Value::default(), 1),
+    ] {
+        assert_eq!(
+            operation(7, ty, left, right, Value::default()).unwrap().lo,
+            equal
+        );
+        assert_eq!(
+            operation(8, ty, left, right, Value::default()).unwrap().lo,
+            1 - equal
+        );
+    }
+}
+
+#[test]
+fn optional_string_comparison_does_not_use_lossy_display() {
+    use adamantium_types::{Type, Value, operation, optional_string};
+    let a = optional_string(vec![0xff].into_boxed_slice());
+    let b = optional_string(vec![0xfe].into_boxed_slice());
+    assert!(operation(7, Type::Optional(Type::String.id()), a, b, Value::default()).is_err());
+}

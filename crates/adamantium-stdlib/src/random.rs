@@ -40,7 +40,17 @@ pub fn next_u64() -> u64 {
 
 pub fn range(start: u64, end: u64) -> Option<u64> {
     let width = end.checked_sub(start)?;
-    (width != 0).then(|| start + next_u64() % width)
+    if width == 0 {
+        return None;
+    }
+    // Xorshift produces every nonzero u64; map that domain before rejection.
+    let limit = u64::MAX - u64::MAX % width;
+    loop {
+        let sample = next_u64() - 1;
+        if sample < limit {
+            return Some(start + sample % width);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -49,6 +59,8 @@ mod tests {
 
     #[test]
     fn seeded_sequence_is_repeatable_and_ranges_are_bounded() {
+        seed(0x6a2b51650bc99dc4);
+        assert_eq!(range(0, (1u64 << 63) + 1), Some(1065361343));
         seed(42);
         let first = next_u64();
         seed(42);

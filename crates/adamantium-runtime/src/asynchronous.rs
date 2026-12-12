@@ -48,6 +48,22 @@ enum Owned {
     Handle(Arc<Handle>),
 }
 impl Owned {
+    fn equal(&self, other: &Self) -> Result<bool, String> {
+        Ok(match (self, other) {
+            (Self::String(a), Self::String(b)) => a == b,
+            (Self::Optional(_, None), Self::Optional(_, None)) => true,
+            (Self::Optional(_, Some(a)), Self::Optional(_, Some(b))) => a.equal(b)?,
+            (Self::Optional(_, None), _) | (_, Self::Optional(_, None)) => false,
+            (Self::Scalar(ty, a), Self::Scalar(_, b)) => {
+                types::operation(7, *ty, *a, *b, Value::default())?.lo != 0
+            }
+            (Self::List(a), Self::List(b)) => Arc::ptr_eq(a, b),
+            (Self::Object(_, a), Self::Object(_, b)) => Arc::ptr_eq(a, b),
+            (Self::Handle(a), Self::Handle(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        })
+    }
+
     fn none() -> Self {
         Self::Scalar(Type::None, Value::default())
     }

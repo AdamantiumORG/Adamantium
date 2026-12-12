@@ -661,3 +661,33 @@ fun main() {{normal();print.newline("--async--");async.await(worker());}}
         }
     }
 }
+
+#[test]
+fn async_match_uses_typed_equality_for_floats_and_optionals() {
+    let project = Project::new(
+        r#"
+use std/[async,asyncfun];
+#[asyncfun]
+fun float_match(value:f64) result:int {
+    match value { 0.0 => {result=1;} _ => {result=2;} }
+}
+#[asyncfun]
+fun optional_match(value:Optional[int]) result:bool {
+    match value { None => {result=true;} _ => {result=false;} }
+}
+#[asyncfun]
+fun strings_equal() result:bool {
+    var a="hello":Optional[string];
+    var b="hello":Optional[string];
+    result=a==b;
+}
+fun main() {
+    print.newline(async.await(float_match(-0.0)));
+    print.newline(async.await(optional_match(None)));
+    print.newline(async.await(optional_match(42)));
+    print.newline(async.await(strings_equal()));
+}
+"#,
+    );
+    assert_eq!(project.run("c", "-O0"), "1\ntrue\nfalse\ntrue\n");
+}

@@ -17,7 +17,17 @@ fn formats_release_asset() {
 fn versions_are_exact_and_canonical() {
     assert_eq!("1.20.3".parse::<Version>().unwrap().to_string(), "1.20.3");
     assert_eq!("nightly".parse::<Version>().unwrap().to_string(), "nightly");
-    for invalid in ["1", "1.2", "1.2.3.4", "01.2.3", "1.2.3-beta", "a.2.3"] {
+    for invalid in [
+        "1",
+        "1.2",
+        "1.2.3.4",
+        "01.2.3",
+        "1.2.3-beta",
+        "a.2.3",
+        "+1.2.3",
+        "1.+2.3",
+        "1.2.+3",
+    ] {
         assert!(invalid.parse::<Version>().is_err(), "accepted {invalid}");
     }
 }
@@ -308,4 +318,21 @@ fn rejects_manifest_name_collisions_with_ancestors_and_different_repository_name
         error.contains("conflict") && error.contains("Shared"),
         "{error}"
     );
+}
+
+#[test]
+fn rejects_unresolved_lock_dependencies() {
+    let source = r#"[[package]]
+name = "App"
+source = "https://github.com/example/App"
+version = "1.0.0"
+dependencies = ["https://github.com/example/Missing"]
+"#;
+    assert!(Lockfile::parse(source).is_err());
+}
+
+#[test]
+fn rejects_oversized_lockfiles_before_parsing() {
+    let source = " ".repeat(1024 * 1024 + 1);
+    assert!(Lockfile::parse(&source).is_err());
 }

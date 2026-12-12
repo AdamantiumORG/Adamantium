@@ -55,7 +55,7 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
     while i < chars.len() {
         let (byte, c) = chars[i];
         match c {
-            '\n' => {
+            '\n' | '\r' => {
                 nl = true;
                 if previous_was_newline {
                     blank += 1;
@@ -65,12 +65,9 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                 line += 1;
                 column = 1;
                 i += 1;
-                continue;
-            }
-            '\r' => {
-                gap = true;
-                i += 1;
-                column += 1;
+                if c == '\r' && chars.get(i).is_some_and(|(_, c)| *c == '\n') {
+                    i += 1;
+                }
                 continue;
             }
             ' ' | '\t' => {
@@ -87,7 +84,7 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
         let next = {
             if c == '/' && chars.get(i + 1).is_some_and(|(_, n)| *n == '/') {
                 let mut j = i + 1;
-                while j < chars.len() && chars[j].1 != '\n' {
+                while j < chars.len() && !matches!(chars[j].1, '\n' | '\r') {
                     j += 1;
                 }
                 j
@@ -231,12 +228,23 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
         } else {
             Kind::Sym(c)
         };
-        let newlines = raw.matches('\n').count();
-        line += newlines;
-        column = match raw.rfind('\n') {
-            Some(lf) => raw[lf + 1..].chars().count() + 1,
-            None => column + raw.chars().count(),
-        };
+        let mut raw_characters = raw.chars().peekable();
+        while let Some(character) = raw_characters.next() {
+            match character {
+                '\r' => {
+                    if raw_characters.peek() == Some(&'\n') {
+                        raw_characters.next();
+                    }
+                    line += 1;
+                    column = 1;
+                }
+                '\n' => {
+                    line += 1;
+                    column = 1;
+                }
+                _ => column += 1,
+            }
+        }
         i = next;
         tokens.push(Tok {
             kind,
@@ -341,13 +349,17 @@ impl Layout {
         }
         let mut k = index;
         while matches!(
-            self.toks[k].kind,
-            Kind::LineComment(_) | Kind::BlockComment(_)
+            self.toks.get(k).map(|token| &token.kind),
+            Some(Kind::LineComment(_) | Kind::BlockComment(_))
         ) {
             k += 1;
         }
         self.statement_start = Some(k);
-        if let Kind::Word(word) = &self.toks[k].kind {
+        if let Some(Tok {
+            kind: Kind::Word(word),
+            ..
+        }) = self.toks.get(k)
+        {
             self.statement_started_with = Some(word.clone());
         }
     }
@@ -540,15 +552,33 @@ impl Layout {
         let blank = self.toks[i].blank;
         let text = match &self.toks[i].kind {
             Kind::LineComment(_) => text.trim_end_matches('\r').to_string(),
-            _ => text,
+            _ => text.replace("\r\n", "\n").replace('\r', "\n"),
         };
         self.break_line();
         self.begin_line(i);
         if self.wrote_anything && blank > 0 {
             self.pending_blanks = blank;
         }
-        self.line.push_str(&text);
-        self.break_line();
+        let lines = text.lines().collect::<Vec<_>>();
+        let margin = lines
+            .iter()
+            .skip(1)
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| line.len() - line.trim_start_matches([' ', '\t']).len())
+            .min()
+            .unwrap_or(0);
+        for (index, line) in lines.iter().enumerate() {
+            if line.trim().is_empty() {
+                self.lines.push(String::new());
+                continue;
+            }
+            self.line.push_str(if index == 0 {
+                line
+            } else {
+                &line[margin.min(line.len())..]
+            });
+            self.break_line();
+        }
     }
 
     fn statement_is_enum(&self) -> bool {
@@ -861,5 +891,50 @@ mod tests {
     fn empty_strings_are_stable() {
         assert_eq!(format_source("").unwrap(), "");
         assert_eq!(format_source("\n\n").unwrap(), "");
+    }
+}
+
+#[cfg(test)]
+mod issue_regressions {
+    use super::*;
+    #[test]
+    fn trailing_comments_are_safe() {
+        for source in [
+            "// end",
+            "/* end */",
+            "fun main() {}\n// end",
+            "// first\n// last",
+        ] {
+            let formatted = format_source(source).unwrap();
+            assert_eq!(format_source(&formatted).unwrap(), formatted);
+        }
+    }
+    #[test]
+    fn block_comments_preserve_empty_lines_and_normalize_line_endings() {
+        for ending in ["\n", "\r", "\r\n"] {
+            let source = format!("fun main(){{/* a{ending}{ending}b */}}");
+            let formatted = format_source(&source).unwrap();
+            assert!(formatted.contains("    /* a\n\n    b */"), "{formatted:?}");
+            assert_eq!(format_source(&formatted).unwrap(), formatted);
+        }
+    }
+
+    #[test]
+    fn block_comment_lines_follow_block_indentation() {
+        let source = "fun main(){/* first\nsecond */var x=1;}";
+        let formatted = format_source(source).unwrap();
+        assert!(
+            formatted.contains("    /* first\n    second */"),
+            "{formatted}"
+        );
+        assert_eq!(format_source(&formatted).unwrap(), formatted);
+    }
+    #[test]
+    fn classic_cr_lines_preserve_comments_and_blank_lines() {
+        let source = "fun main(){\r// comment\r\rprint.newline(1);\r}";
+        assert_eq!(
+            format_source(source).unwrap(),
+            format_source(&source.replace('\r', "\n")).unwrap()
+        );
     }
 }

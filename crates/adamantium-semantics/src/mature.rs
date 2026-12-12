@@ -530,6 +530,9 @@ impl Checker<'_> {
         arguments: &[Expr],
         parameters: &[Type],
     ) -> Result<Vec<Expression>, String> {
+        if arguments.len() > parameters.len() {
+            return Err("too many function arguments".into());
+        }
         let mut result = arguments
             .iter()
             .zip(parameters)

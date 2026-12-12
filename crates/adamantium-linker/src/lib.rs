@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 pub fn executable_name(name: &str, windows: bool) -> String {
-    if windows {
+    if windows && !name.to_ascii_lowercase().ends_with(".exe") {
         format!("{name}.exe")
     } else {
         name.to_owned()
@@ -60,7 +60,7 @@ pub fn arm64_link_arguments(
     object: &Path,
     runtime: &Path,
     output: &Path,
-) -> Vec<String> {
+) -> Vec<std::ffi::OsString> {
     match platform {
         Arm64Platform::Windows => vec![
             "-flavor".into(),
@@ -68,17 +68,21 @@ pub fn arm64_link_arguments(
             "/machine:arm64".into(),
             "/subsystem:console".into(),
             "/entry:mainCRTStartup".into(),
-            format!("/out:{}", output.display()),
-            object.display().to_string(),
-            runtime.display().to_string(),
+            {
+                let mut argument = std::ffi::OsString::from("/out:");
+                argument.push(output);
+                argument
+            },
+            object.as_os_str().to_owned(),
+            runtime.as_os_str().to_owned(),
         ],
         Arm64Platform::Linux => vec![
             "-target".into(),
             "aarch64-unknown-linux-gnu".into(),
-            object.display().to_string(),
-            runtime.display().to_string(),
+            object.as_os_str().to_owned(),
+            runtime.as_os_str().to_owned(),
             "-o".into(),
-            output.display().to_string(),
+            output.as_os_str().to_owned(),
         ],
     }
 }

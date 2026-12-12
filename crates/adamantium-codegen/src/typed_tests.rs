@@ -966,3 +966,16 @@ fn optimized_parameterless_entry_skips_cli_parsing() {
     assert!(!assembly.contains("ad_parse_arguments"));
     assert!(!assembly.contains("ad_argument_specs"));
 }
+
+#[test]
+fn extra_function_arguments_are_errors_instead_of_panics() {
+    let mut program =
+        syntax::parse("fun one(a:int,b:int) result:None {} fun main() { one(1,2); }").unwrap();
+    program
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "one")
+        .unwrap()
+        .parameters = 1;
+    assert!(check(&program).is_err());
+}

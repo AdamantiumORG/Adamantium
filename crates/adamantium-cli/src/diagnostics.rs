@@ -238,6 +238,68 @@ pub fn warnings(program: &Program) -> Vec<String> {
         .collect()
 }
 
+fn block_terminates(statements: &[Statement]) -> bool {
+    statements.iter().any(statement_terminates)
+}
+
+fn statement_terminates(statement: &Statement) -> bool {
+    match statement {
+        Statement::Return | Statement::Exit(_) | Statement::Break | Statement::Continue => true,
+        Statement::If(_, yes, no) => block_terminates(yes) && block_terminates(no),
+        Statement::Match(_, arms, Some(fallback)) => {
+            block_terminates(fallback) && arms.iter().all(|(_, body)| block_terminates(body))
+        }
+        _ => false,
+    }
+}
+
+fn nested_unreachable(
+    statements: &[Statement],
+    position: crate::syntax::Position,
+    warnings: &mut Vec<Warning>,
+) {
+    let mut terminated = false;
+    for statement in statements {
+        if terminated {
+            warnings.push(Warning::new(
+                position,
+                "W001",
+                "unreachable code after control transfer",
+            ));
+            break;
+        }
+        visit_unreachable_bodies(statement, position, warnings);
+        terminated = statement_terminates(statement);
+    }
+}
+
+fn visit_unreachable_bodies(
+    statement: &Statement,
+    position: crate::syntax::Position,
+    warnings: &mut Vec<Warning>,
+) {
+    match statement {
+        Statement::If(_, yes, no) => {
+            nested_unreachable(yes, position, warnings);
+            nested_unreachable(no, position, warnings);
+        }
+        Statement::While(_, body)
+        | Statement::Until(_, body)
+        | Statement::Loop(body)
+        | Statement::For(_, _, _, body, _)
+        | Statement::ForEach(_, _, body) => nested_unreachable(body, position, warnings),
+        Statement::Match(_, arms, fallback) => {
+            for (_, body) in arms {
+                nested_unreachable(body, position, warnings);
+            }
+            if let Some(body) = fallback {
+                nested_unreachable(body, position, warnings);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn warning_reports(program: &Program) -> Vec<Warning> {
     let mut warnings = Vec::new();
     let mut graph = HashMap::new();
@@ -260,6 +322,7 @@ pub fn warning_reports(program: &Program) -> Vec<Warning> {
                 }
                 continue;
             }
+            visit_unreachable_bodies(statement, *position, &mut warnings);
             match statement {
                 Statement::Noop(_) => (),
                 Statement::Assign(slot, expr) => {
@@ -344,8 +407,9 @@ pub fn warning_reports(program: &Program) -> Vec<Warning> {
                     }
                 }
                 Statement::Break | Statement::Continue => (),
-                Statement::Return | Statement::Exit(_) => returned = true,
+                Statement::Return | Statement::Exit(_) => (),
             }
+            returned = statement_terminates(statement);
         }
         // A named result is read by both explicit and implicit return.
         if let Some(result) = function.result {
@@ -781,6 +845,29 @@ mod tests {
         );
         assert!(result.iter().any(|s| s.contains("unused function 'dead'")));
         assert_eq!(result.len(), 3);
+    }
+
+    #[test]
+    fn terminating_branches_make_following_statements_unreachable() {
+        let result = analyze(
+            "fun f(x:bool) result:None { if x { return result; } else { return result; } print.newline(1); } fun main() { f(true); }",
+        );
+        assert!(result.iter().any(|w| w.contains("W001")), "{result:?}");
+    }
+
+    #[test]
+    fn loop_control_makes_following_body_statements_unreachable() {
+        for control in ["break", "continue"] {
+            let source = format!(
+                "fun main() {{ loop {{ {control}; print.newline(1); }} print.newline(2); }}"
+            );
+            let result = analyze(&source);
+            assert_eq!(
+                result.iter().filter(|w| w.contains("W001")).count(),
+                1,
+                "{result:?}"
+            );
+        }
     }
 
     #[test]

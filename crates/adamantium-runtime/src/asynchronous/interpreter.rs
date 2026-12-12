@@ -248,17 +248,7 @@ fn expression<'a>(
                 if matches!(left.ty, Type::Optional(_))
                     && matches!(op, Comparison::Equal | Comparison::NotEqual)
                 {
-                    let same = match (&a, &b) {
-                        (Owned::Optional(_, None), Owned::Optional(_, None)) => true,
-                        (Owned::Optional(inner, Some(a)), Owned::Optional(_, Some(b))) => {
-                            if inner.wide_optional_value() {
-                                Arc::ptr_eq(a, b)
-                            } else {
-                                a.scalar()? == b.scalar()?
-                            }
-                        }
-                        _ => false,
-                    };
+                    let same = a.equal(&b)?;
                     Owned::boolean(if *op == Comparison::Equal {
                         same
                     } else {
@@ -543,10 +533,7 @@ fn block<'a>(
                     let mut selected = None;
                     for (pattern, body) in branches {
                         let pattern = expression(program, pattern, frame).await?;
-                        let equal = match (&value, &pattern) {
-                            (Owned::String(a), Owned::String(b)) => a == b,
-                            _ => value.scalar()? == pattern.scalar()?,
-                        };
+                        let equal = value.equal(&pattern)?;
                         if equal {
                             selected = Some(body.as_slice());
                             break;

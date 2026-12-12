@@ -47,6 +47,7 @@ pub fn parse_recovering(source: &str, tokens: &[Token]) -> ParseOutput {
             && tokens
                 .get(cursor + 1)
                 .is_none_or(|token| is_synchronization_point(&token.kind))
+            && !closes_generic_arguments(tokens, cursor)
         {
             let span = tokens
                 .get(cursor + 1)
@@ -182,10 +183,40 @@ fn synchronize(tokens: &[Token], mut cursor: usize) -> usize {
     cursor
 }
 
+fn closes_generic_arguments(tokens: &[Token], cursor: usize) -> bool {
+    if tokens[cursor].kind != TokenKind::Greater {
+        return false;
+    }
+    let mut depth = 1;
+    for index in (0..cursor).rev() {
+        match tokens[index].kind {
+            TokenKind::Greater => depth += 1,
+            TokenKind::Less => {
+                depth -= 1;
+                if depth == 0 {
+                    return index > 0 && matches!(tokens[index - 1].kind, TokenKind::Identifier);
+                }
+            }
+            TokenKind::Identifier
+            | TokenKind::Keyword(_)
+            | TokenKind::Comma
+            | TokenKind::Colon
+            | TokenKind::LeftBracket
+            | TokenKind::RightBracket => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn is_synchronization_point(kind: &TokenKind) -> bool {
     matches!(
         kind,
-        TokenKind::Semicolon | TokenKind::RightBrace | TokenKind::Eof
+        TokenKind::Semicolon
+            | TokenKind::RightBrace
+            | TokenKind::RightParen
+            | TokenKind::RightBracket
+            | TokenKind::Eof
     )
 }
 

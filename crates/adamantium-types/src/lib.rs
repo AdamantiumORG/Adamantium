@@ -369,11 +369,53 @@ fn floating<F: Float>(op: u32, a: Value, b: Value, c: Value) -> Result<Value, St
     Ok(Value::from_bits(result.value.to_bits()))
 }
 pub fn operation(op: u32, ty: Type, a: Value, b: Value, c: Value) -> Result<Value, String> {
-    if let Type::Optional(_) = ty
+    if let Type::Optional(inner) = ty
         && matches!(op, 7 | 8)
     {
+        let same = if a.hi == 0 || b.hi == 0 {
+            a.hi == b.hi
+        } else {
+            let inner = Type::from_id(inner).ok_or("invalid Optional type")?;
+            let payload = |value: Value| -> Result<Value, String> {
+                if value.hi == 2 {
+                    let storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+                    let value = storage
+                        .values
+                        .get(&value.lo)
+                        .ok_or("invalid boxed Optional value")?;
+                    // SAFETY: the managed allocation is owned by storage while locked.
+                    Ok(unsafe { *value.as_ref() })
+                } else {
+                    Ok(Value {
+                        lo: value.lo,
+                        hi: 0,
+                    })
+                }
+            };
+            let (a, b) = (payload(a)?, payload(b)?);
+            if inner == Type::String {
+                let text = |value: Value| -> Result<&str, String> {
+                    if value.hi == 0 {
+                        return Ok("");
+                    }
+                    if value.lo == 0 {
+                        return Err("invalid string pointer".into());
+                    }
+                    // SAFETY: live string Values retain readable backing storage.
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(value.lo as *const u8, value.hi as usize)
+                    };
+                    std::str::from_utf8(bytes).map_err(|_| "string contains invalid UTF-8".into())
+                };
+                text(a)? == text(b)?
+            } else if matches!(inner, Type::Class(_) | Type::List(_)) {
+                a == b
+            } else {
+                operation(7, inner, a, b, Value::default())?.lo != 0
+            }
+        };
         return Ok(Value {
-            lo: (if op == 7 { a == b } else { a != b }) as u64,
+            lo: (if op == 7 { same } else { !same }) as u64,
             hi: 0,
         });
     }

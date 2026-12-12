@@ -69,3 +69,14 @@ fn selects_the_windows_flavor_for_generic_lld_drivers() {
         adamantium_linker::windows_linker_driver_arguments(Path::new("lld-link.exe")).is_empty()
     );
 }
+
+#[test]
+fn preserves_existing_windows_executable_suffix() {
+    for name in ["app.exe", "app.EXE"] {
+        assert_eq!(adamantium_linker::executable_name(name, true), name);
+    }
+    assert_eq!(
+        adamantium_linker::executable_name("app.exe", false),
+        "app.exe"
+    );
+}

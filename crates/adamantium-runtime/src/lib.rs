@@ -1,3 +1,5 @@
+mod package;
+pub use package::{PackageCall, ad_package_call};
 mod asynchronous;
 mod collections;
 mod random;
@@ -7,23 +9,10 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char};
 use std::io::Write;
 use types::{Type, Value};
-use wasmi::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
-use wasmi_wasi::{
-    WasiCtx, WasiCtxBuilder, add_to_linker, ambient_authority, wasi_common::pipe::WritePipe,
-};
 
 thread_local! {
     static TRY_DEPTH: Cell<usize> = const { Cell::new(0) };
     static LAST_ERROR: RefCell<Option<RuntimeError>> = const { RefCell::new(None) };
-}
-
-const PACKAGE_FUEL: u64 = 10_000_000;
-const MAX_PACKAGE_OUTPUT_BYTES: usize = 1024 * 1024;
-const MAX_PACKAGE_MEMORY_BYTES: usize = 256 * 1024 * 1024;
-
-struct PackageState {
-    wasi: WasiCtx,
-    limits: StoreLimits,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,11 +292,25 @@ pub unsafe extern "C" fn ad_parse_arguments(
     let mut seen = vec![false; count];
     let mut index = 1;
     while index < argv.len() {
-        let argument = unsafe { CStr::from_ptr(argv[index]) }.to_string_lossy();
-        let Some(name) = argument.strip_prefix("--") else {
-            eprintln!("Adamantium argument warning: unknown argument '{argument}'");
+        let argument = unsafe { CStr::from_ptr(argv[index]) }.to_bytes();
+        let Some(named) = argument.strip_prefix(b"--") else {
+            eprintln!(
+                "Adamantium argument warning: unknown argument '{}'",
+                String::from_utf8_lossy(argument)
+            );
             index += 1;
             continue;
+        };
+        let (name, inline) = match named.iter().position(|byte| *byte == b'=') {
+            Some(equal) => (&named[..equal], Some(&named[equal + 1..])),
+            None => (named, None),
+        };
+        let name = match std::str::from_utf8(name) {
+            Ok(name) => name,
+            Err(_) => {
+                eprintln!("Adamantium argument error: option name contains invalid UTF-8");
+                return 2;
+            }
         };
         let found = specs.iter().position(|spec| {
             let bytes = unsafe { std::slice::from_raw_parts(spec.name, spec.name_len) };
@@ -316,7 +319,7 @@ pub unsafe extern "C" fn ad_parse_arguments(
         let Some(slot) = found else {
             eprintln!("Adamantium argument warning: unknown argument '--{name}'");
             index += 1;
-            if index < argv.len() {
+            if inline.is_none() && index < argv.len() {
                 let next = unsafe { CStr::from_ptr(argv[index]) }.to_bytes();
                 if !next.starts_with(b"--") {
                     index += 1;
@@ -324,20 +327,32 @@ pub unsafe extern "C" fn ad_parse_arguments(
             }
             continue;
         };
-        if index + 1 >= argv.len() {
-            eprintln!("Adamantium argument warning: missing value for '--{name}'");
-            index += 1;
-            continue;
+        if seen[slot] {
+            eprintln!("Adamantium argument error: duplicate argument '--{name}'");
+            return 2;
         }
-        let bytes = unsafe { CStr::from_ptr(argv[index + 1]) }.to_bytes();
-        if bytes.starts_with(b"--") {
-            eprintln!("Adamantium argument warning: missing value for '--{name}'");
-            index += 1;
-            continue;
-        }
+        let bytes = if let Some(value) = inline {
+            value
+        } else {
+            if index + 1 >= argv.len() {
+                eprintln!("Adamantium argument warning: missing value for '--{name}'");
+                index += 1;
+                continue;
+            }
+            let value = unsafe { CStr::from_ptr(argv[index + 1]) }.to_bytes();
+            if value.starts_with(b"--") {
+                eprintln!("Adamantium argument warning: missing value for '--{name}'");
+                index += 1;
+                continue;
+            }
+            value
+        };
         let text = match std::str::from_utf8(bytes) {
             Ok(text) => text,
-            Err(_) => return 2,
+            Err(_) => {
+                eprintln!("Adamantium argument error: value for '--{name}' contains invalid UTF-8");
+                return 2;
+            }
         };
         let declared = Type::from_id(specs[slot].ty).unwrap();
         let inner = if let Type::Optional(inner) = declared {
@@ -376,7 +391,7 @@ pub unsafe extern "C" fn ad_parse_arguments(
             types::convert(value, inner, declared).unwrap()
         };
         seen[slot] = true;
-        index += 2;
+        index += if inline.is_some() { 1 } else { 2 };
     }
     for (slot, spec) in specs.iter().enumerate() {
         if !seen[slot] && spec.optional == 0 {
@@ -580,192 +595,6 @@ pub unsafe extern "C" fn ad_print(value: *const Value, ty: u32, newline: u32) ->
     }
 }
 
-#[repr(C)]
-pub struct PackageCall {
-    wasm: Value,
-    command: Value,
-    arguments: [Value; 8],
-    types: [u32; 8],
-    count: u32,
-    result_type: u32,
-    filesystem: u32,
-    // 0: wasm is a UTF-8 filesystem path; 1: wasm is embedded module bytes.
-    reserved: u32,
-    output: Value,
-}
-
-unsafe fn value_text(value: Value) -> Result<String, String> {
-    if value.lo == 0 && value.hi == 0 {
-        return Ok(String::new());
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(value.lo as *const u8, value.hi as usize) };
-    std::str::from_utf8(bytes)
-        .map(str::to_owned)
-        .map_err(|error| format!("invalid UTF-8: {error}"))
-}
-
-fn package_result(bytes: &[u8], ty: Type) -> Result<Value, String> {
-    if ty == Type::None {
-        return Ok(Value::default());
-    }
-    if ty == Type::String {
-        return Ok(types::managed_string(bytes.to_vec().into_boxed_slice()));
-    }
-    let text = std::str::from_utf8(bytes)
-        .map_err(|error| format!("package returned non-UTF-8 output: {error}"))?
-        .trim();
-    if ty == Type::Bool {
-        return match text {
-            "true" => Ok(Value { lo: 1, hi: 0 }),
-            "false" => Ok(Value::default()),
-            _ => Err(format!("package returned invalid bool '{text}'")),
-        };
-    }
-    types::literal(text, ty)
-}
-
-/// # Safety
-/// `request` must point to an initialized, writable `PackageCall` and all
-/// contained strings and embedded module bytes must remain readable for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ad_package_call(request: *mut PackageCall) -> u32 {
-    let Some(request) = (unsafe { request.as_mut() }) else {
-        return 2;
-    };
-    let result = (|| -> Result<Value, String> {
-        if request.count as usize > request.arguments.len() {
-            return Err("package call has too many arguments".into());
-        }
-        if request.filesystem > 2 {
-            return Err("package call has an invalid filesystem permission".into());
-        }
-        let bytes = match request.reserved {
-            0 => std::fs::read(unsafe { value_text(request.wasm)? })
-                .map_err(|error| error.to_string())?,
-            1 if request.wasm.hi == 0 => Vec::new(),
-            1 if request.wasm.lo != 0 => {
-                // SAFETY: the caller keeps the module bytes readable for this call.
-                unsafe {
-                    std::slice::from_raw_parts(
-                        request.wasm.lo as *const u8,
-                        request.wasm.hi as usize,
-                    )
-                }
-                .to_vec()
-            }
-            1 => return Err("invalid embedded package pointer".into()),
-            _ => return Err("invalid package source kind".into()),
-        };
-        let command = unsafe { value_text(request.command)? };
-        let mut arguments = vec!["adamantium-packet".to_owned(), command];
-        for index in 0..request.count as usize {
-            let ty = Type::from_id(request.types[index]).ok_or("invalid package argument type")?;
-            let value = request.arguments[index];
-            arguments.push(if ty == Type::String {
-                unsafe { value_text(value)? }
-            } else {
-                types::display(value, ty)?
-            });
-        }
-
-        let stdout = WritePipe::new_in_memory();
-        let stderr = WritePipe::new_in_memory();
-        let mut builder = WasiCtxBuilder::new();
-        builder
-            .args(&arguments)
-            .map_err(|error| error.to_string())?
-            .stdout(Box::new(stdout.clone()))
-            .stderr(Box::new(stderr.clone()));
-        if request.filesystem != 0 {
-            let directory = wasmi_wasi::Dir::open_ambient_dir(
-                std::env::current_dir().map_err(|error| error.to_string())?,
-                ambient_authority(),
-            )
-            .map_err(|error| error.to_string())?;
-            builder
-                .preopened_dir(directory, ".")
-                .map_err(|error| error.to_string())?;
-        }
-        let mut config = Config::default();
-        config.consume_fuel(true);
-        let engine = Engine::new(&config);
-        adamantium_wasm::validate_package(&bytes)?;
-        let module = Module::new(&engine, &bytes).map_err(|error| error.to_string())?;
-        let mut linker: Linker<PackageState> = Linker::new(&engine);
-        add_to_linker(&mut linker, |context| &mut context.wasi)
-            .map_err(|error| error.to_string())?;
-        let limits = StoreLimitsBuilder::new()
-            .memory_size(MAX_PACKAGE_MEMORY_BYTES)
-            .memories(1)
-            .tables(8)
-            .instances(8)
-            .trap_on_grow_failure(true)
-            .build();
-        let mut store = Store::new(
-            &engine,
-            PackageState {
-                wasi: builder.build(),
-                limits,
-            },
-        );
-        store.limiter(|state| &mut state.limits);
-        store
-            .set_fuel(PACKAGE_FUEL)
-            .map_err(|error| format!("could not set package execution limit: {error}"))?;
-        let execution = linker
-            .instantiate_and_start(&mut store, &module)
-            .and_then(|instance| {
-                instance
-                    .get_typed_func::<(), ()>(&store, "_start")?
-                    .call(&mut store, ())
-            });
-        if let Err(error) = execution
-            && error.i32_exit_status() != Some(0)
-        {
-            drop(store);
-            let stderr = stderr
-                .try_into_inner()
-                .map_err(|_| "could not read package stderr".to_owned())?
-                .into_inner();
-            let stderr = String::from_utf8_lossy(&stderr).into_owned();
-            return Err(if stderr.trim().is_empty() {
-                error.to_string()
-            } else {
-                stderr
-            });
-        }
-        drop(store);
-        let stdout = stdout
-            .try_into_inner()
-            .map_err(|_| "could not read package stdout".to_owned())?
-            .into_inner();
-        if stdout.len() > MAX_PACKAGE_OUTPUT_BYTES {
-            return Err(format!(
-                "package output is {} bytes; the limit is {MAX_PACKAGE_OUTPUT_BYTES} bytes",
-                stdout.len()
-            ));
-        }
-        let result_type =
-            Type::from_id(request.result_type).ok_or("invalid package result type")?;
-        package_result(&stdout, result_type)
-    })();
-    match result {
-        Ok(value) => {
-            request.output = value;
-            0
-        }
-        Err(error) => {
-            report_error(RuntimeError {
-                kind: RuntimeErrorKind::Package,
-                code: "R004",
-                message: error.trim().into(),
-                line: None,
-            });
-            2
-        }
-    }
-}
-
 /// # Safety
 /// `message` must point to a string `Value` whose pointer and length are valid.
 #[unsafe(no_mangle)]
@@ -784,103 +613,6 @@ pub unsafe extern "C" fn ad_message(message: *const Value, line: usize, panic: u
         });
     } else {
         eprintln!("Adamantium program warned at line {line}: {text}");
-    }
-}
-
-#[cfg(test)]
-mod package_tests {
-    use super::*;
-
-    fn text_value(value: &str) -> Value {
-        Value {
-            lo: value.as_ptr() as u64,
-            hi: value.len() as u64,
-        }
-    }
-
-    #[test]
-    fn invokes_a_wasi_package_and_converts_its_result() {
-        let directory =
-            std::env::temp_dir().join(format!("adamantium-wasm-abi-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("answer.wasm");
-        std::fs::write(
-            &path,
-            wat::parse_str(
-                r#"(module
-                    (import "wasi_snapshot_preview1" "fd_write"
-                        (func $fd_write (param i32 i32 i32 i32) (result i32)))
-                    (memory (export "memory") 1)
-                    (data (i32.const 16) "42")
-                    (func (export "_start")
-                        (i32.store (i32.const 0) (i32.const 16))
-                        (i32.store (i32.const 4) (i32.const 2))
-                        (drop (call $fd_write
-                            (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))))"#,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let wasm = path.to_string_lossy();
-        let command = "answer";
-        let mut request = PackageCall {
-            wasm: text_value(&wasm),
-            command: text_value(command),
-            arguments: [Value::default(); 8],
-            types: [0; 8],
-            count: 0,
-            result_type: Type::I32.id(),
-            filesystem: 0,
-            reserved: 0,
-            output: Value::default(),
-        };
-
-        assert_eq!(unsafe { ad_package_call(&mut request) }, 0);
-        assert_eq!(request.output.lo as i64, 42);
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn stops_packages_that_exhaust_the_execution_budget() {
-        let directory =
-            std::env::temp_dir().join(format!("adamantium-wasm-fuel-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("loop.wasm");
-        std::fs::write(
-            &path,
-            wat::parse_str(
-                r#"(module
-                    (func (export "_start")
-                        (loop $forever (br $forever))))"#,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let wasm = path.to_string_lossy();
-        let mut request = PackageCall {
-            wasm: text_value(&wasm),
-            command: text_value("loop"),
-            arguments: [Value::default(); 8],
-            types: [0; 8],
-            count: 0,
-            result_type: Type::None.id(),
-            filesystem: 0,
-            reserved: 0,
-            output: Value::default(),
-        };
-
-        assert_eq!(unsafe { ad_package_call(&mut request) }, 2);
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn converts_all_supported_result_shapes_and_rejects_invalid_values() {
-        assert_eq!(package_result(b"true\n", Type::Bool).unwrap().lo, 1);
-        assert_eq!(package_result(b"false", Type::Bool).unwrap().lo, 0);
-        assert!(package_result(b"yes", Type::Bool).is_err());
-        assert_eq!(package_result(b"", Type::None).unwrap(), Value::default());
-        let string = package_result(b"text\n", Type::String).unwrap();
-        assert_eq!(unsafe { value_text(string) }.unwrap(), "text\n");
     }
 }
 

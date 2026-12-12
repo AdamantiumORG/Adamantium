@@ -6,6 +6,7 @@ mod memory_analysis;
 mod native_target;
 mod packages;
 mod standalone_link;
+mod test_results;
 #[allow(dead_code)]
 mod types {
     pub use adamantium_types::*;
@@ -634,7 +635,11 @@ fn test_source(root: &Path) -> Result<(String, Vec<TestDefinition>, TestOptions)
     let mut options = TestOptions::default();
     let mut awaiting_test = false;
     let mut found_declaration = false;
-    for (index, line) in source.lines().enumerate() {
+    let mut source_offset = 0;
+    for (index, raw_line) in source.split_inclusive('\n').enumerate() {
+        let line_offset = source_offset;
+        source_offset += raw_line.len();
+        let line = raw_line.trim_end_matches(['\r', '\n']);
         let trimmed = line.trim();
         let mut output_line = line.to_string();
         if let Some(directive) = trimmed.strip_prefix("&TestsFile:") {
@@ -770,7 +775,12 @@ fn test_source(root: &Path) -> Result<(String, Vec<TestDefinition>, TestOptions)
             }
             tests.push(TestDefinition { name: name.into() });
             awaiting_test = false;
-            output_line = line.replacen("()", "() result:None", 1);
+            let after_parameters = line_offset + line.find("()").unwrap() + 2;
+            let next = adamantium_lexer::Lexer::new(&source[after_parameters..]).next();
+            if matches!(next, Some(Ok(token)) if token.kind == adamantium_lexer::TokenKind::LeftBrace)
+            {
+                output_line = line.replacen("()", "() result:None", 1);
+            }
         }
         output.push_str(&output_line);
         output.push('\n');
@@ -803,6 +813,31 @@ mod test_directive_tests {
         fs::create_dir_all(root.join("code")).unwrap();
         fs::write(root.join("code/tests.ad"), source).unwrap();
         root
+    }
+
+    #[test]
+    fn test_headers_can_span_lines_and_comments() {
+        for declaration in [
+            "fun works()\n{}",
+            "fun works() // note\n{}",
+            "fun works()\nresult:None {}",
+            "fun works() /* note */\nr:None {}",
+        ] {
+            let root = project(&format!("#[test]\n{declaration}\n"));
+            let (source, _, _) = test_source(&root).unwrap();
+            fs::remove_dir_all(root).unwrap();
+            let parsed = syntax::parse(&format!("{source}\nfun main() {{}}"));
+            assert!(parsed.is_ok(), "{source}: {:?}", parsed.err());
+        }
+    }
+
+    #[test]
+    fn preserves_explicit_test_result_annotation() {
+        let root = project("#[test]\nfun works() result:None {}\n");
+        let (source, _, _) = test_source(&root).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(source.matches("result:None").count(), 1);
+        assert!(syntax::parse(&format!("{source}\nfun main() {{}}")).is_ok());
     }
 
     #[test]
@@ -934,44 +969,19 @@ fn run_tests(root: &Path, filter: Option<&str>, verbose: bool) -> Result<ExitCod
             });
         }
     });
-    let mut passed = 0;
-    let mut failed = 0;
-    let mut skipped = 0;
-    for result in results.into_inner().unwrap() {
-        let Some((test, output)) = result else {
-            skipped += 1;
-            continue;
-        };
-        let output =
-            output.map_err(|error| format!("could not run test '{}': {error}", test.name))?;
-        if output.status.success() {
-            passed += 1;
-            println!("test {} ... ok", test.name);
-        } else {
-            failed += 1;
-            println!("test {} ... FAILED", test.name);
-        }
-        if verbose || !output.status.success() {
-            if !output.stdout.is_empty() {
-                print!("{}", String::from_utf8_lossy(&output.stdout));
-            }
-            if !output.stderr.is_empty() {
-                eprint!("{}", String::from_utf8_lossy(&output.stderr));
-            }
-        }
-    }
-    if skipped != 0 {
-        println!("{skipped} test(s) not run after the first failure");
-    }
-    println!(
-        "\ntest result: {}. {passed} passed; {failed} failed",
-        if failed == 0 { "ok" } else { "FAILED" }
-    );
-    Ok(if failed == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    let results = results
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|result| result.map(|(test, output)| (test.name, output)))
+        .collect();
+    test_results::report(
+        results,
+        verbose,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn create_project(root: &Path) -> Result<(), String> {
@@ -1039,7 +1049,7 @@ fn emit_configured(
     let exe = target.join(if cfg!(any(target_os = "linux", target_os = "macos")) {
         output_name.to_string()
     } else {
-        format!("{output_name}.exe")
+        adamantium_linker::executable_name(output_name, true)
     });
     let runtime = target.join(if cfg!(windows) {
         "adamantium_runtime.lib"
@@ -1993,9 +2003,7 @@ fn packages_from_lock(root: &Path, direct: Vec<Package>) -> Result<Vec<Package>,
     if !path.exists() {
         return Ok(local.into_iter().chain(direct).collect());
     }
-    let source = fs::read_to_string(&path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let lock = adamantium_packages::Lockfile::parse(&source)?;
+    let lock = adamantium_packages::Lockfile::read(&path)?;
     for requirement in &direct {
         if !lock.packages.iter().any(|package| {
             package.source == requirement.source && package.version == requirement.version

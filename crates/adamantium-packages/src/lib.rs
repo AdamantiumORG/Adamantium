@@ -33,7 +33,10 @@ impl FromStr for Version {
             return Err("version must have the form MAJOR.MINOR.PATCH".into());
         }
         let parse = |part: &str| {
-            if part.is_empty() || (part.len() > 1 && part.starts_with('0')) {
+            if part.is_empty()
+                || !part.bytes().all(|byte| byte.is_ascii_digit())
+                || (part.len() > 1 && part.starts_with('0'))
+            {
                 return Err("version components must be canonical integers".to_string());
             }
             part.parse::<u64>()
@@ -172,8 +175,15 @@ pub struct Lockfile {
     pub packages: Vec<LockedPackage>,
 }
 
+pub const MAX_LOCKFILE_BYTES: usize = 1024 * 1024;
+
 impl Lockfile {
     pub fn parse(source: &str) -> Result<Self, String> {
+        if source.len() > MAX_LOCKFILE_BYTES {
+            return Err(format!(
+                "adamantium.lock exceeds the {MAX_LOCKFILE_BYTES} byte limit"
+            ));
+        }
         let lock: Self =
             toml::from_str(source).map_err(|error| format!("invalid adamantium.lock: {error}"))?;
         let mut seen = BTreeSet::new();
@@ -184,7 +194,28 @@ impl Lockfile {
                 return Err(format!("duplicate locked package '{}'", package.source));
             }
         }
+        for package in &lock.packages {
+            for dependency in &package.dependencies {
+                if !seen.contains(dependency) {
+                    return Err(format!(
+                        "locked package '{}' references missing dependency '{dependency}'",
+                        package.name
+                    ));
+                }
+            }
+        }
         Ok(lock)
+    }
+
+    pub fn read(path: &Path) -> Result<Self, String> {
+        use std::io::Read;
+        let file = fs::File::open(path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        let mut source = String::new();
+        file.take(MAX_LOCKFILE_BYTES as u64 + 1)
+            .read_to_string(&mut source)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        Self::parse(&source)
     }
 
     pub fn render(&self) -> Result<String, String> {

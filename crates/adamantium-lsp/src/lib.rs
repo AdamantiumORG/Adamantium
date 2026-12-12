@@ -14,6 +14,24 @@ pub struct Position {
     pub character: u32,
 }
 
+impl Position {
+    pub fn from_offset(source: &str, offset: usize) -> Option<Self> {
+        let prefix = source.get(..offset)?;
+        let (mut line, mut character) = (0u32, 0u32);
+        for (index, ch) in prefix.char_indices() {
+            match ch {
+                '\r' if source.as_bytes().get(index + 1) == Some(&b'\n') => {}
+                '\r' | '\n' => {
+                    line = line.checked_add(1)?;
+                    character = 0;
+                }
+                _ => character = character.checked_add(ch.len_utf16() as u32)?,
+            }
+        }
+        Some(Self { line, character })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerCapabilities {
@@ -26,7 +44,7 @@ pub const fn capabilities() -> ServerCapabilities {
         // LSP TextDocumentSyncKind.Full. Incremental synchronization can be
         // enabled after the compiler accepts a persistent source database.
         text_document_sync: 1,
-        document_formatting_provider: true,
+        document_formatting_provider: false,
     }
 }
 
@@ -49,7 +67,7 @@ mod tests {
         let result = initialize_result();
         assert_eq!(result["serverInfo"]["name"], SERVER_NAME);
         assert_eq!(result["capabilities"]["textDocumentSync"], 1);
-        assert_eq!(result["capabilities"]["documentFormattingProvider"], true);
+        assert_eq!(result["capabilities"]["documentFormattingProvider"], false);
     }
 
     #[test]

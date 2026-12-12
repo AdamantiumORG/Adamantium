@@ -394,3 +394,43 @@ fn postfix_parselets_bind_more_tightly_than_infix_operators() {
         } if matches!(*left, Expression::Member { .. })
     ));
 }
+
+#[test]
+fn recovery_reports_missing_operands_before_closing_delimiters() {
+    for source in ["calculate(10 + )", "values[10 + ]"] {
+        let tokens = adamantium_lexer::lex(source).unwrap();
+        let result = adamantium_parser::parse_recovering(source, &tokens);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|error| error.message.contains("expression after")),
+            "{source}: {:?}",
+            result.errors
+        );
+    }
+}
+
+#[test]
+fn recovery_does_not_treat_generic_type_closers_as_comparisons() {
+    for source in [
+        "fun mutate(map:HashMap<string,int>) result:None {}",
+        "fun nested(map:List[HashMap<string,int>]) result:None {}",
+    ] {
+        let tokens = adamantium_lexer::lex(source).unwrap();
+        assert!(
+            adamantium_parser::parse_recovering(source, &tokens)
+                .errors
+                .is_empty(),
+            "{source}"
+        );
+    }
+    let source = "calculate(value > )";
+    let tokens = adamantium_lexer::lex(source).unwrap();
+    assert!(
+        adamantium_parser::parse_recovering(source, &tokens)
+            .errors
+            .iter()
+            .any(|e| e.message.contains("expression after"))
+    );
+}

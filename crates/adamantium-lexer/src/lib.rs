@@ -35,19 +35,32 @@ pub struct SourceFile<'src> {
 }
 
 impl<'src> SourceFile<'src> {
+    pub fn validate_length(bytes: u64) -> Result<(), &'static str> {
+        if bytes > u32::MAX as u64 {
+            Err("source exceeds the 32-bit byte offset limit")
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn new(source: &'src str) -> Self {
+        Self::try_new(source).expect("source exceeds the 32-bit byte offset limit")
+    }
+
+    pub fn try_new(source: &'src str) -> Result<Self, &'static str> {
+        Self::validate_length(source.len() as u64)?;
         let mut line_starts = vec![0];
         line_starts.extend(
             source
                 .bytes()
                 .enumerate()
                 .filter(|(_, byte)| *byte == b'\n')
-                .filter_map(|(offset, _)| u32::try_from(offset + 1).ok()),
+                .map(|(offset, _)| (offset + 1) as u32),
         );
-        Self {
+        Ok(Self {
             source,
             line_starts,
-        }
+        })
     }
 
     pub fn text(&self, span: Span) -> Option<&'src str> {
@@ -57,7 +70,7 @@ impl<'src> SourceFile<'src> {
     pub fn span(&self) -> Span {
         Span {
             start: 0,
-            end: u32::try_from(self.source.len()).unwrap_or(u32::MAX),
+            end: self.source.len() as u32,
         }
     }
 
@@ -186,6 +199,7 @@ pub struct Token {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LexError {
+    SourceTooLarge,
     UnexpectedCharacter { span: Span, character: char },
     InvalidNumber { span: Span, message: String },
     UnterminatedString { span: Span },
@@ -198,6 +212,7 @@ pub enum LexError {
 impl LexError {
     pub fn span(&self) -> Span {
         match self {
+            Self::SourceTooLarge => Span::empty_at(0),
             Self::UnexpectedCharacter { span, .. }
             | Self::InvalidNumber { span, .. }
             | Self::UnterminatedString { span }
@@ -210,6 +225,7 @@ impl LexError {
 
     pub fn message(&self) -> String {
         match self {
+            Self::SourceTooLarge => "source exceeds the 32-bit byte offset limit".into(),
             Self::UnexpectedCharacter { character, .. } => {
                 format!("unexpected character {character:?}")
             }
@@ -255,6 +271,15 @@ pub struct LexOutput {
 }
 
 pub fn lex_recovering(source: &str) -> LexOutput {
+    if SourceFile::validate_length(source.len() as u64).is_err() {
+        return LexOutput {
+            tokens: vec![Token {
+                kind: TokenKind::Eof,
+                span: Span::empty_at(0),
+            }],
+            errors: vec![LexError::SourceTooLarge],
+        };
+    }
     let mut lexer = Lexer::new(source);
     let mut tokens = Vec::new();
     let mut errors = Vec::new();
@@ -284,6 +309,8 @@ pub struct Lexer<'src> {
 
 impl<'src> Lexer<'src> {
     pub fn new(source: &'src str) -> Self {
+        SourceFile::validate_length(source.len() as u64)
+            .expect("source exceeds the 32-bit byte offset limit");
         Self {
             source,
             position: 0,
@@ -390,7 +417,7 @@ impl<'src> Lexer<'src> {
     }
 
     fn offset(&self) -> u32 {
-        u32::try_from(self.position).unwrap_or(u32::MAX)
+        self.position as u32
     }
 
     fn word(&mut self) -> TokenKind {
@@ -691,4 +718,14 @@ pub fn keyword_kind(text: &str) -> Option<TokenKind> {
         "while" => TokenKind::Keyword(Keyword::While),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod source_size_tests {
+    use super::*;
+    #[test]
+    fn rejects_lengths_that_cannot_be_represented_by_spans() {
+        assert!(SourceFile::validate_length(u32::MAX as u64).is_ok());
+        assert!(SourceFile::validate_length(u32::MAX as u64 + 1).is_err());
+    }
 }
