@@ -429,7 +429,9 @@ impl Generator<'_> {
                 for (i, s) in slots.iter().enumerate() {
                     self.line(format!("fields(s[{object}])[{i}]=s[{s}];"));
                 }
-                self.call(constructor, &[object])?;
+                if let Some(constructor) = constructor {
+                    self.call(constructor, &[object])?;
+                }
                 object
             }
             Kind::List(values) => {

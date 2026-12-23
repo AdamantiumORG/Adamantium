@@ -101,7 +101,7 @@ pub mod typed {
             Vec<Expression<T, V>>,
             usize,
         ),
-        Construct(u32, Vec<Expression<T, V>>, String),
+        Construct(u32, Vec<Expression<T, V>>, Option<String>),
         List(Vec<Expression<T, V>>),
         StringLength(Box<Expression<T, V>>, usize),
         Index(Box<Expression<T, V>>, Box<Expression<T, V>>, usize),

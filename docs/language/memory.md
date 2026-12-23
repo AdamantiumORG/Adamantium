@@ -21,3 +21,9 @@ var current=address.by_offset;
 ```
 
 The compiler tracks the offset's source type and rejects known dangling offsets, removed origins, and offsets that escape their valid lifetime. See [Memory safety](../MEMORY_SAFETY.md) for the current model.
+
+Class construction without `__new__` retains the ordinary allocation, field
+copying and GC-root rules. Omitting the hook does not enable stack allocation
+or change aliases, `__change__`, or `__remove__`. Guarded matches evaluate the
+matched value once into an ordinary typed slot; that slot follows the same
+root/liveness rules as other temporaries.

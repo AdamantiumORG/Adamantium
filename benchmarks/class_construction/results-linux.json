@@ -1,0 +1,58 @@
+[
+  {
+    "backend": "nasm",
+    "compiler": "baseline",
+    "level": "-O0",
+    "compile_ms": 401.544,
+    "run_ms": 23.656
+  },
+  {
+    "backend": "nasm",
+    "compiler": "baseline",
+    "level": "-O2",
+    "compile_ms": 423.161,
+    "run_ms": 24.774
+  },
+  {
+    "backend": "nasm",
+    "compiler": "current",
+    "level": "-O0",
+    "compile_ms": 427.974,
+    "run_ms": 22.947
+  },
+  {
+    "backend": "nasm",
+    "compiler": "current",
+    "level": "-O2",
+    "compile_ms": 394.299,
+    "run_ms": 22.222
+  },
+  {
+    "backend": "c",
+    "compiler": "baseline",
+    "level": "-O0",
+    "compile_ms": 411.954,
+    "run_ms": 27.754
+  },
+  {
+    "backend": "c",
+    "compiler": "baseline",
+    "level": "-O2",
+    "compile_ms": 413.33,
+    "run_ms": 28.626
+  },
+  {
+    "backend": "c",
+    "compiler": "current",
+    "level": "-O0",
+    "compile_ms": 413.559,
+    "run_ms": 27.681
+  },
+  {
+    "backend": "c",
+    "compiler": "current",
+    "level": "-O2",
+    "compile_ms": 410.543,
+    "run_ms": 26.825
+  }
+]

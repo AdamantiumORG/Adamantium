@@ -686,7 +686,7 @@ struct Calls<'a>(&'a mut VecDeque<String>);
 impl Visitor for Calls<'_> {
     fn expression(&mut self, expression: &Expression) {
         match &expression.kind {
-            Kind::Call(name, _) | Kind::Construct(_, _, name) => {
+            Kind::Call(name, _) | Kind::Construct(_, _, Some(name)) => {
                 self.0.push_back(
                     name.strip_prefix("$async.create.")
                         .or_else(|| name.strip_prefix("$async.listen."))

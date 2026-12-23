@@ -26,3 +26,11 @@ fun main() {
 Async bodies currently execute through a typed-IR interpreter backed by Rust
 futures. Native coroutine lowering, an I/O reactor and structured child-task
 cancellation remain future work. Main and lifecycle hooks remain synchronous.
+
+### Class construction and guarded matches in workers
+
+Workers may construct supported class values without declaring `__new__`.
+A declared initialization hook still runs after field initialization; an empty
+undecorated hook adds no call. Guarded literal/enum matches use the same ordered,
+short-circuit semantics as native code. These changes do not alter task
+ownership, cancellation, alias restrictions, or the existing executor model.

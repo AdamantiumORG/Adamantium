@@ -147,3 +147,41 @@ fn tabs_after_joined_emoji_use_the_cluster_display_width() {
     assert!(rendered.contains("a.ad:1:5"), "{rendered}");
     assert!(rendered.contains("   |     ^"), "{rendered}");
 }
+
+#[test]
+fn json_preserves_unicode_multiline_ranges_labels_notes_and_edits() {
+    let source = "😀x\n\ty";
+    let diagnostic = Diagnostic::error("E111", "quote \" and newline\n", Span { start: 4, end: 8 })
+        .with_secondary(Span { start: 0, end: 4 }, "origin")
+        .with_note("note")
+        .with_help("help")
+        .with_suggestion(Suggestion {
+            message: "insert".into(),
+            applicability: Applicability::MachineApplicable,
+            edits: vec![Edit {
+                span: Span::empty_at(4),
+                replacement: ";".into(),
+            }],
+        });
+    let rendered = Renderer::new("main.ad", source, true).render_json(&diagnostic);
+    assert!(!rendered.contains('\n'));
+    let report: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+    assert_eq!(report["type"], "diagnostic");
+    assert_eq!(report["version"], 1);
+    assert_eq!(
+        report["primary"]["range"]["start"],
+        serde_json::json!({"line":0,"character":2})
+    );
+    assert_eq!(
+        report["primary"]["range"]["end"],
+        serde_json::json!({"line":1,"character":2})
+    );
+    assert_eq!(report["secondary"][0]["message"], "origin");
+    assert_eq!(report["notes"][0], "note");
+    assert_eq!(report["help"], "help");
+    assert_eq!(report["suggestions"][0]["edits"][0]["replacement"], ";");
+    assert_eq!(
+        report["suggestions"][0]["applicability"],
+        "MachineApplicable"
+    );
+}

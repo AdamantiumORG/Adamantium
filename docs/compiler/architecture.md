@@ -120,3 +120,34 @@ in [Architecture analysis](architecture-analysis.md).
 
 The [diagnostic architecture and UI testing guide](diagnostics.md) describes
 source spans, structured edits, rendering, applicability and snapshot testing.
+
+## Optional lifecycle calls
+
+Typed `Construct` stores `Option<String>` for the initialization hook. `None`
+means field initialization alone; it never names a synthetic function. Semantic
+analysis resolves declared hooks to their actual function names and omits truly
+empty bodies after decorator expansion. Backend call graphs and the IR verifier
+visit only present hooks. NASM, C11 and the isolated async interpreter initialize
+all fields before invoking a present hook. Allocation, field cloning and GC-root
+handling are retained when the hook is absent.
+
+## Structured diagnostics
+
+`--message-format=json` selects version 1 newline-delimited diagnostic records on
+stderr. The shared renderer preserves primary/secondary byte spans and emits
+zero-based UTF-16 ranges, notes, help, and suggestion edits directly from the
+compiler diagnostic model. Color escapes and the human abort summary are omitted.
+Legacy string-only project/toolchain errors receive a structured fallback;
+these may lack precise spans. Status messages and timing output are not a JSON
+build-event protocol. See [diagnostic protocol](diagnostic-protocol.md).
+
+## Guarded match lowering
+
+AST match patterns retain a separate optional guard. Unguarded matches keep the
+existing typed match representation. Matches containing guards lower to an
+initialized temporary and ordered conditional branches using existing
+short-circuit boolean IR. Only unconditional patterns establish coverage. This
+keeps scrutinee evaluation, guard side effects, and fallthrough identical across
+NASM, C11 and async worker interpretation without introducing a second runtime
+pattern evaluator. The temporary is an ordinary typed slot seen by GC/liveness
+and optimizer visitors.

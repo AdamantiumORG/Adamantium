@@ -156,6 +156,7 @@ struct Signature {
     result: Type,
 }
 pub(crate) struct Checker<'a> {
+    empty_functions: &'a HashSet<String>,
     mismatch: &'a std::cell::Cell<Option<(Type, Type)>>,
     location: &'a std::cell::Cell<Option<TypeErrorLocation>>,
     pub(crate) types: Vec<Option<Type>>,
@@ -180,6 +181,12 @@ fn check_with_mismatch(
     mismatch: &std::cell::Cell<Option<(Type, Type)>>,
     location: &std::cell::Cell<Option<TypeErrorLocation>>,
 ) -> Result<Program, String> {
+    let empty_functions = program
+        .functions
+        .iter()
+        .filter(|function| function.statements.is_empty())
+        .map(|function| function.name.clone())
+        .collect::<HashSet<_>>();
     let signatures = program
         .functions
         .iter()
@@ -216,6 +223,7 @@ fn check_with_mismatch(
     let mut functions = Vec::new();
     for function in &program.functions {
         let mut checker = Checker {
+            empty_functions: &empty_functions,
             mismatch,
             location,
             types: function.types.clone(),
@@ -759,7 +767,18 @@ impl Checker<'_> {
                 }
                 Expression {
                     ty: Type::Class(*id),
-                    kind: Kind::Construct(*id, fields, format!("{}____new__", class.name)),
+                    kind: Kind::Construct(
+                        *id,
+                        fields,
+                        class
+                            .methods
+                            .iter()
+                            .find(|method| {
+                                method.name == "__new__"
+                                    && !self.empty_functions.contains(&method.function)
+                            })
+                            .map(|method| method.function.clone()),
+                    ),
                 }
             }
             Expr::List(values) => {
@@ -1383,8 +1402,14 @@ impl Checker<'_> {
                     return Err(format!("match is not supported for {}", value.ty));
                 }
                 let mut typed_arms = Vec::new();
+                let mut guards = Vec::new();
                 let mut patterns = Vec::new();
                 for (pattern, body) in arms {
+                    if value.ty == Type::Bool && patterns.len() == 2 {
+                        return Err(
+                            "unreachable match branch after both boolean values are covered".into(),
+                        );
+                    }
                     if let Type::Enum(id) = value.ty
                         && self
                             .enum_variants
@@ -1395,14 +1420,22 @@ impl Checker<'_> {
                             "unreachable match branch after all enum variants are covered".into(),
                         );
                     }
-                    let pattern = self.expression(pattern, Some(value.ty))?;
+                    let guard = pattern
+                        .guard
+                        .as_ref()
+                        .map(|guard| self.expression(guard, Some(Type::Bool)))
+                        .transpose()?;
+                    let pattern = self.expression(&pattern.value, Some(value.ty))?;
                     let Kind::Constant(pattern_value) = pattern.kind else {
                         return Err("match patterns must be literals or enum variants".into());
                     };
                     if patterns.contains(&pattern_value) {
                         return Err("match contains a duplicate pattern".into());
                     }
-                    patterns.push(pattern_value);
+                    if guard.is_none() {
+                        patterns.push(pattern_value);
+                    }
+                    guards.push(guard);
                     typed_arms.push((
                         Expression {
                             ty: pattern.ty,
@@ -1412,6 +1445,29 @@ impl Checker<'_> {
                             .map(|s| self.statement(s))
                             .collect::<Result<_, String>>()?,
                     ));
+                }
+                if value.ty == Type::Bool {
+                    if fallback.is_some() && patterns.len() == 2 {
+                        return Err(
+                            "unreachable '_' match branch after both boolean values are covered"
+                                .into(),
+                        );
+                    }
+                    if fallback.is_none() && patterns.len() < 2 {
+                        let missing = [false, true]
+                            .into_iter()
+                            .filter(|value| {
+                                !patterns
+                                    .iter()
+                                    .any(|pattern| pattern.lo == u64::from(*value))
+                            })
+                            .map(|value| value.to_string())
+                            .collect::<Vec<_>>();
+                        return Err(format!(
+                            "non-exhaustive boolean match; missing values: {}",
+                            missing.join(", ")
+                        ));
+                    }
                 }
                 if fallback.is_some()
                     && let Type::Enum(id) = value.ty
@@ -1454,7 +1510,47 @@ impl Checker<'_> {
                             .collect::<Result<_, String>>()
                     })
                     .transpose()?;
-                Instruction::Match(value, typed_arms, fallback)
+                if guards.iter().any(Option::is_some) {
+                    let slot = self.types.len();
+                    self.types.push(Some(value.ty));
+                    let mut rest = fallback.unwrap_or_default();
+                    for ((pattern, body), guard) in typed_arms.into_iter().zip(guards).rev() {
+                        let mut condition = Expression {
+                            ty: Type::Bool,
+                            kind: Kind::Compare(
+                                adamantium_ir::typed::ComparisonOperator::Equal,
+                                Box::new(Expression {
+                                    ty: value.ty,
+                                    kind: Kind::Variable(slot),
+                                }),
+                                Box::new(pattern),
+                            ),
+                        };
+                        if let Some(guard) = guard {
+                            condition = Expression {
+                                ty: Type::Bool,
+                                kind: Kind::Logical(
+                                    adamantium_ir::typed::LogicalOperator::And,
+                                    Box::new(condition),
+                                    Box::new(guard),
+                                ),
+                            };
+                        }
+                        rest = vec![Instruction::If(condition, body, rest)];
+                    }
+                    let mut body = vec![Instruction::Assign(slot, value)];
+                    body.extend(rest);
+                    Instruction::If(
+                        Expression {
+                            ty: Type::Bool,
+                            kind: Kind::Constant(Value { lo: 1, hi: 0 }),
+                        },
+                        body,
+                        Vec::new(),
+                    )
+                } else {
+                    Instruction::Match(value, typed_arms, fallback)
+                }
             }
             Statement::Break => Instruction::Break,
             Statement::Continue => Instruction::Continue,

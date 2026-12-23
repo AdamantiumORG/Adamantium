@@ -33,4 +33,4 @@ match state {
 }
 ```
 
-`_` must be the final branch. A branch after `_`, or an `_` branch after all enum variants have already been handled, is unreachable and produces a compiler error. For a non-exhaustive enum match, the diagnostic lists the missing variants. Matches on non-enum values do not require an `_` branch because their possible values are not finite.
+`_` must be the final branch. A branch after `_`, or an `_` branch after all enum variants have already been handled, is unreachable and produces a compiler error. For a non-exhaustive enum match, the diagnostic lists the missing variants. Boolean matches must likewise cover both `true` and `false`. Integer matches may remain partial.

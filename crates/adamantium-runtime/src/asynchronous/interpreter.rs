@@ -122,13 +122,15 @@ fn expression<'a>(
                     values.push(expression(program, field, frame).await?.assigned());
                 }
                 let object = Owned::Object(*id, Arc::new(Mutex::new(values)));
-                execute(
-                    program.clone(),
-                    find(program, constructor)?,
-                    vec![object.clone()],
-                    frame.depth + 1,
-                )
-                .await?;
+                if let Some(constructor) = constructor {
+                    execute(
+                        program.clone(),
+                        find(program, constructor)?,
+                        vec![object.clone()],
+                        frame.depth + 1,
+                    )
+                    .await?;
+                }
                 object
             }
             Kind::Field(object, index) => {

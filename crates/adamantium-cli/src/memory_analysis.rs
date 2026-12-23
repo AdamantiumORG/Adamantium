@@ -125,7 +125,10 @@ fn escapes(body: &[Statement], excluded: &mut HashSet<usize>) {
             Statement::Match(value, branches, fallback) => {
                 excluded.extend(diagnostics::expression_slots(value));
                 for (pattern, body) in branches {
-                    excluded.extend(diagnostics::expression_slots(pattern));
+                    excluded.extend(diagnostics::expression_slots(&pattern.value));
+                    if let Some(guard) = &pattern.guard {
+                        excluded.extend(diagnostics::expression_slots(guard));
+                    }
                     escapes(body, excluded);
                 }
                 if let Some(body) = fallback {

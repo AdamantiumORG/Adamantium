@@ -3,7 +3,6 @@ trait Named {
 }
 
 class Item(pub text:string) implements Named {
-    fun __new__() {}
     pub fun name() result:string { result=self.text; }
 }
 

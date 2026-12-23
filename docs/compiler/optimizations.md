@@ -186,3 +186,13 @@ bash scripts/benchmark-optimizations.sh ./benchmarks/optimization 20
 
 Those scripts retain their existing average-time CSV contract and size guard.
 The new native suite supplies median measurements and broader workloads.
+
+## Empty lifecycle hooks
+
+Semantic lowering omits calls to absent or truly empty `__new__` bodies at every
+optimization level. Decorator-expanded bodies remain executable. This does not
+remove allocation, field initialization/cloning, safepoints or other lifecycle
+hooks. The [class construction benchmark](../../benchmarks/class_construction/README.md)
+compares the same explicit-empty-hook workload against HEAD on NASM/C11 at
+O0/O2 and checks stdout, stderr and exit status on every execution. Small timing
+differences are recorded without a general speedup claim.

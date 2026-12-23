@@ -306,7 +306,7 @@ impl Visitor for WorkerCalls<'_> {
                     None
                 }
             }
-            Kind::MethodCall(name, _, _) | Kind::Construct(_, _, name) => {
+            Kind::MethodCall(name, _, _) | Kind::Construct(_, _, Some(name)) => {
                 self.calls.push(name.clone());
                 None
             }

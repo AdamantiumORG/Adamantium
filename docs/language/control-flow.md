@@ -79,3 +79,40 @@ exit(code=23);
 ```
 
 Exit codes use `u8` and must be in the portable range `0..255`. Other value types and integer literals outside this range are compile-time errors. A variable passed as the code must therefore have type `u8`.
+
+## Boolean matching
+
+Boolean matches cover `true` and `false`, either explicitly or through a final
+`_` branch. A missing value is a compile-time error. Branches after both values
+are covered, including a redundant `_`, are unreachable errors. Enum matches
+retain the same finite-domain rules. Integer matches may remain partial.
+Bindings, tuples, and nested structural patterns remain unsupported.
+
+```adamantium
+match enabled {
+    true => { print.newline("enabled"); }
+    false => { print.newline("disabled"); }
+}
+```
+
+## Match guards
+
+Literal and enum patterns may have a boolean guard:
+
+```adamantium
+match value {
+    1 if enabled => { print.newline("enabled one"); }
+    1 => { print.newline("other one"); }
+    _ => {}
+}
+```
+
+The matched expression runs once. Arms are tried in source order; a guard runs
+only when its pattern matches. A false guard continues with the next arm,
+including another arm with the same pattern. Guards must have type `bool` and
+may contain ordinary calls and checked operations. Their side effects and
+errors occur only when evaluated. An earlier unguarded pattern makes later
+occurrences of that pattern unreachable. Guarded arms do not prove coverage,
+even with a constant `true` guard; boolean and enum matches still need complete
+unguarded coverage or a final `_`. Guards on `_` are not supported in this
+increment. `break`, `continue` and `return` retain their enclosing meanings.

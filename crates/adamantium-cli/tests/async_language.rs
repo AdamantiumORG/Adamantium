@@ -691,3 +691,24 @@ fun main() {
     );
     assert_eq!(project.run("c", "-O0"), "1\ntrue\nfalse\ntrue\n");
 }
+
+#[test]
+fn worker_constructs_classes_without_lifecycle_hooks() {
+    let project = Project::new(
+        r#"
+use std/[async, asyncfun];
+class Box(pub value:i32) {}
+#[asyncfun]
+fun compute() result:i32 {
+    var boxed=Box(value=42);
+    match boxed.value { 42 if true => { result=boxed.value; } _ => { result=0; } }
+}
+fun main() { print.newline(async.await(compute())); }
+"#,
+    );
+    for backend in backends() {
+        for level in ["-O0", "-O2"] {
+            assert_eq!(project.run(backend, level), "42\n", "{backend} {level}");
+        }
+    }
+}

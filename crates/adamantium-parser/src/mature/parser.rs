@@ -1133,18 +1133,22 @@ impl Parser<'_> {
     }
 
     fn expression_tail(&mut self, mut left: Expr, min_precedence: u8) -> Result<Expr, String> {
-        while self.take(Token::Symbol('[')) {
-            let position = self.position();
-            let index = self.expression(0)?;
-            self.symbol(']')?;
-            left = Expr::Index(Box::new(left), Box::new(index), position);
-        }
-        while self.peek() == &Token::Symbol('.')
-            && self
-                .tokens
-                .get(self.cursor + 1)
-                .is_some_and(|(token, _)| token != &Token::Symbol('.'))
-        {
+        loop {
+            if self.take(Token::Symbol('[')) {
+                let position = self.position();
+                let index = self.expression(0)?;
+                self.symbol(']')?;
+                left = Expr::Index(Box::new(left), Box::new(index), position);
+                continue;
+            }
+            if !(self.peek() == &Token::Symbol('.')
+                && self
+                    .tokens
+                    .get(self.cursor + 1)
+                    .is_some_and(|(token, _)| token != &Token::Symbol('.')))
+            {
+                break;
+            }
             self.next();
             let position = self.position();
             let Token::Word(member) = self.next() else {
@@ -1910,7 +1914,13 @@ impl Parser<'_> {
                         self.symbol('>')?;
                         fallback = Some(self.block()?);
                     } else {
-                        let pattern = self.expression(0)?;
+                        let value = self.expression(0)?;
+                        let guard = if self.take_word("if") {
+                            Some(self.expression(0)?)
+                        } else {
+                            None
+                        };
+                        let pattern = adamantium_ast::mature::MatchPattern { value, guard };
                         self.symbol('=')?;
                         self.symbol('>')?;
                         arms.push((pattern, self.block()?));
@@ -2432,7 +2442,6 @@ impl Parser<'_> {
         self.symbol('{')?;
         let mut functions = Vec::new();
         let mut methods = Vec::new();
-        let mut has_constructor = false;
         while self.peek() != &Token::Symbol('}') {
             let method_decorators = self.decorators()?;
             let excluded = method_decorators
@@ -2490,9 +2499,6 @@ impl Parser<'_> {
                     .position()
                     .error(format!("{method_name} cannot be public")));
             }
-            if method_name == "__new__" {
-                has_constructor = true;
-            }
             let function = self.function_owned(Some((name.clone(), id)), &effective_decorators)?;
             methods.push(ClassMethod {
                 listener: function.async_kind == AsyncKind::Listener,
@@ -2503,9 +2509,6 @@ impl Parser<'_> {
             functions.push(function);
         }
         self.symbol('}')?;
-        if !has_constructor {
-            return Err(position.error(format!("class '{name}' must declare fun __new__()")));
-        }
         for trait_name in &implemented_traits {
             for requirement in &self.traits[trait_name].methods {
                 let method = methods
@@ -3194,7 +3197,10 @@ fn parse_tokens(
             Statement::Match(value, arms, fallback) => {
                 validate_expr(value, signatures)?;
                 for (pattern, body) in arms {
-                    validate_expr(pattern, signatures)?;
+                    validate_expr(&pattern.value, signatures)?;
+                    if let Some(guard) = &pattern.guard {
+                        validate_expr(guard, signatures)?;
+                    }
                     for statement in body {
                         validate_statement(statement, signatures)?;
                     }

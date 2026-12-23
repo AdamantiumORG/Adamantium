@@ -762,3 +762,139 @@ fun main() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn optional_constructor_preserves_class_lifecycle_on_both_backends() {
+    let project = Project::new(
+        "optional-constructor",
+        r#"
+trait Value { fun current() r:int; }
+class Child(pub value:int) {}
+class Player(pub hp:int,pub &child:Child,pub values:List[List[int]]) implements Value {
+    pub fun current() r:int { r=self.hp; }
+    fun __change__() { print.newline("change"); }
+    fun __remove__() { print.newline("remove"); }
+}
+class Hook(pub value:int) {
+    fun __new__() { print.newline(self.value); }
+}
+fun log() result:None { print.newline("decorated"); }
+#[log]
+class Worker() {
+    fun __new__() {}
+    pub fun run() result:None { print.newline("run"); }
+}
+fun main() {
+    var child=Child(value=7);
+    var empty=Player(hp=100,values=List[List[1]]);
+    print.newline(empty.child);
+    var player=Player(hp=100,child=child,values=List[List[2]]);
+    print.newline(player.current());
+    print.newline(player.child.value);
+    print.newline(player.values[0][0]);
+    player.hp=90;
+    player.remove;
+    var hook=Hook(value=42);
+    var worker=Worker();
+    worker.run();
+}
+"#,
+    );
+    for backend in ["c", "nasm"] {
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .arg("build")
+                .arg(&project.0)
+                .arg(level)
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(output.stderr.is_empty());
+            assert_eq!(output.stdout, b"None\r\n100\r\n7\r\n2\r\nchange\r\nremove\r\n42\r\ndecorated\r\ndecorated\r\nrun\r\n", "{backend} {level}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn guarded_matches_preserve_evaluation_order_and_fallthrough() {
+    let project = Project::new(
+        "match-guards",
+        r#"
+fun value() result:int { print.newline("value"); result=2; }
+fun guard() result:bool { print.newline("guard"); result=false; }
+fun forbidden() result:bool { result=false; panic("unmatched guard ran"); }
+enum Choice { yes, no }
+fun main() {
+    match value() {
+        1 if forbidden() => { print.newline("wrong pattern"); }
+        2 if guard() => { print.newline("wrong guard"); }
+        2 => { print.newline("hit"); }
+        _ => { print.newline("wrong fallback"); }
+    }
+    match Choice.yes {
+        Choice.yes if false => { print.newline("wrong enum guard"); }
+        Choice.yes => { print.newline("enum"); }
+        Choice.no => {}
+    }
+    for i in 0..3 {
+        match i { 0 if true => { continue; } 1 if true => { break; } _ => {} }
+        print.newline("wrong loop");
+    }
+}
+"#,
+    );
+    for backend in ["c", "nasm"] {
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .arg("build")
+                .arg(&project.0)
+                .arg(level)
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(output.stderr.is_empty());
+            assert_eq!(
+                output.stdout, b"value\r\nguard\r\nhit\r\nenum\r\n",
+                "{backend} {level}"
+            );
+        }
+    }
+}

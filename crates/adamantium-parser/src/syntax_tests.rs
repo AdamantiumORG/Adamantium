@@ -1318,7 +1318,10 @@ fn without_expression_locations(mut program: Program) -> Program {
                 Statement::Match(value, arms, fallback) => {
                     expression(value);
                     for (value, body) in arms {
-                        expression(value);
+                        expression(&mut value.value);
+                        if let Some(guard) = &mut value.guard {
+                            expression(guard);
+                        }
                         statements(body);
                     }
                     if let Some(body) = fallback {
@@ -1334,4 +1337,26 @@ fn without_expression_locations(mut program: Program) -> Program {
         statements(&mut function.statements);
     }
     program
+}
+
+#[test]
+fn class_lifecycle_constructor_is_optional() {
+    for source in [
+        "class Player(pub hp:i32) {} fun main() { var player=Player(hp=100); print.newline(player.hp); }",
+        "class C() { fun __change__() {} fun __remove__() {} } fun main() { var c=C(); c.remove; }",
+        "trait T { fun value() r:int; } class C(pub n:int) implements T { pub fun value() r:int { r=self.n; } } fun main() { var c=C(n=7); print.newline(c.value()); }",
+        "fun log() result:None { print.newline(1); } #[log] class C() { pub fun run() result:None {} } fun main() { var c=C(); c.run(); }",
+        "class Box<T>(pub value:T) {} fun main() { var b=Box<int>(value=7); }",
+    ] {
+        assert!(parse(source).is_ok(), "{source}");
+    }
+}
+
+#[test]
+fn match_guards_have_distinct_pattern_and_condition_nodes() {
+    let program = parse("fun main() { match 1 { 1 if true => {} _ => {} } }").unwrap();
+    let Statement::Match(_, arms, _) = &program.functions[0].statements[0] else {
+        panic!("expected match");
+    };
+    assert!(arms[0].0.guard.is_some());
 }

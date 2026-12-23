@@ -132,3 +132,20 @@ Every proposed language change must include parser, semantic, code-generation,
 runtime, invalid-program, and documentation coverage where applicable. A change
 that modifies this contract must update the language version and include a
 migration note. Compiler refactoring alone does not change the language version.
+
+### Class construction and finite matches
+
+Class construction initializes fields in declaration order and then invokes
+`__new__` only when a nonempty hook is declared. Empty hooks with decorators
+still execute their decorators. Declaring a class does not require `__new__`.
+The independent `__change__` and `__remove__` lifecycle rules are unchanged.
+Field access, indexing, and method calls may alternate in a postfix chain,
+including `object.values[0][0]`.
+
+Boolean and enum matches require exhaustive coverage and reject unreachable
+branches after their finite domains are covered. Integer matches may be partial.
+
+Literal and enum match arms accept `pattern if boolean_expression => { ... }`.
+The matched expression is evaluated once; guards run only after pattern equality
+and false guards fall through. Guarded arms never establish exhaustiveness.
+Wildcard guards and binding/structural patterns remain unsupported.

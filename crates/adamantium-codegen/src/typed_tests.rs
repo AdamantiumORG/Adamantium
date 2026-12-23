@@ -979,3 +979,104 @@ fn extra_function_arguments_are_errors_instead_of_panics() {
         .parameters = 1;
     assert!(check(&program).is_err());
 }
+
+#[test]
+fn absent_class_constructor_has_no_ir_call() {
+    let program = checked("class Player(pub hp:i32) {} fun main() { var player=Player(hp=100); print.newline(player.hp); }").unwrap();
+    assert!(!program.functions.iter().any(|f| f.name.contains("__new__")));
+    let main = program.functions.iter().find(|f| f.name == "main").unwrap();
+    assert!(matches!(
+        &main.instructions[0],
+        Instruction::Assign(
+            _,
+            Expression {
+                kind: Kind::Construct(_, _, None),
+                ..
+            }
+        )
+    ));
+}
+
+#[test]
+fn boolean_matches_are_exhaustive_and_detect_unreachable_arms() {
+    assert!(checked("fun main() { match true { true => {} false => {} } }").is_ok());
+    assert!(checked("fun main() { match false { true => {} _ => {} } }").is_ok());
+    assert!(checked("fun main() { match true { _ => {} } }").is_ok());
+    for (source, message) in [
+        (
+            "fun main() { match true { true => {} } }",
+            "missing values: false",
+        ),
+        (
+            "fun main() { match false { false => {} } }",
+            "missing values: true",
+        ),
+        (
+            "fun main() { match true { true => {} false => {} _ => {} } }",
+            "unreachable '_'",
+        ),
+        (
+            "fun main() { match true { true => {} false => {} true => {} } }",
+            "unreachable match branch",
+        ),
+    ] {
+        let error = checked(source).err().unwrap();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn empty_constructor_is_elided_but_decorators_are_preserved() {
+    for (hook, expected) in [
+        ("fun __new__() {}", false),
+        ("#[trace] fun __new__() {}", true),
+    ] {
+        let source = format!(
+            "fun trace() result:None {{ print.newline(1); }} class C() {{ {hook} }} fun main() {{ var c=C(); }}"
+        );
+        let program = checked(&source).unwrap();
+        let main = program.functions.iter().find(|f| f.name == "main").unwrap();
+        let Instruction::Assign(
+            _,
+            Expression {
+                kind: Kind::Construct(_, _, hook),
+                ..
+            },
+        ) = &main.instructions[0]
+        else {
+            panic!("expected construction");
+        };
+        assert_eq!(hook.is_some(), expected);
+    }
+}
+
+#[test]
+fn guarded_patterns_require_boolean_guards_and_unconditional_coverage() {
+    assert!(
+        checked("fun main() { match true { true if false => {} true => {} false => {} } }").is_ok()
+    );
+    assert!(
+        checked(
+            "enum E { a, b } fun main() { match E.a { E.a if true => {} E.a => {} E.b => {} } }"
+        )
+        .is_ok()
+    );
+    for (source, message) in [
+        (
+            "fun main() { match true { true if true => {} false => {} } }",
+            "missing values: true",
+        ),
+        (
+            "enum E { a, b } fun main() { match E.a { E.a if true => {} E.b => {} } }",
+            "missing variants: a",
+        ),
+        ("fun main() { match 1 { 1 if 42 => {} _ => {} } }", "bool"),
+        (
+            "fun main() { match 1 { 1 => {} 1 if true => {} _ => {} } }",
+            "duplicate pattern",
+        ),
+    ] {
+        let error = checked(source).err().unwrap();
+        assert!(error.contains(message), "{error}");
+    }
+}

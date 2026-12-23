@@ -1,3 +1,13 @@
+static JSON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_json(enabled: bool) {
+    JSON.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn json_enabled() -> bool {
+    JSON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static COLOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_color(enabled: bool) {
@@ -27,10 +37,46 @@ pub fn render_errors(errors: &str) -> String {
         .split(ERROR_SEPARATOR)
         .map(render_error)
         .collect::<Vec<_>>()
-        .join("\n\n")
+        .join(if json_enabled() { "\n" } else { "\n\n" })
 }
 
 fn render_error(error: &str) -> String {
+    if json_enabled()
+        && serde_json::from_str::<serde_json::Value>(error)
+            .is_ok_and(|record| record["type"] == "diagnostic" && record["version"] == 1)
+    {
+        return error.to_owned();
+    }
+    if json_enabled() {
+        let location = source_location(error);
+        let message = location.map_or(error, |(_, _, _, message)| message);
+        let (code, _) = classify(message);
+        let (path, line, column) =
+            location.map_or(("", 1, 1), |(path, line, column, _)| (path, line, column));
+        let source = std::fs::read_to_string(path).unwrap_or_default();
+        let offset = source
+            .split_inclusive('\n')
+            .take(line.saturating_sub(1))
+            .map(str::len)
+            .sum::<usize>()
+            + source
+                .lines()
+                .nth(line.saturating_sub(1))
+                .unwrap_or("")
+                .char_indices()
+                .nth(column.saturating_sub(1))
+                .map_or(0, |(offset, _)| offset);
+        let mut diagnostic = adamantium_diagnostics::Diagnostic::error(
+            code,
+            message,
+            adamantium_ir::Span::empty_at(offset as u32),
+        );
+        if let Some(help) = suggestion(message) {
+            diagnostic.help = Some(help.into());
+        }
+        return adamantium_diagnostics::Renderer::new(path, &source, false)
+            .render_json(&diagnostic);
+    }
     if error.starts_with("error[") || error.starts_with("warning[") {
         return error.to_owned();
     }
@@ -65,13 +111,7 @@ pub fn render_diagnostics(
     let renderer = adamantium_diagnostics::Renderer::new(&path, source, false);
     diagnostics
         .iter()
-        .map(|diagnostic| {
-            format!(
-                "{}\n   = context: {}",
-                renderer.render(diagnostic),
-                diagnostic_stage_name(diagnostic.stage)
-            )
-        })
+        .map(|diagnostic| render_indexed(diagnostic, &renderer))
         .collect()
 }
 
@@ -91,6 +131,9 @@ pub fn render_indexed(
     diagnostic: &adamantium_diagnostics::Diagnostic,
     renderer: &adamantium_diagnostics::Renderer<'_>,
 ) -> String {
+    if json_enabled() {
+        return renderer.render_json(diagnostic);
+    }
     format!(
         "{}\n   = context: {}",
         renderer.render(diagnostic),
@@ -395,7 +438,10 @@ pub fn warning_reports(program: &Program) -> Vec<Warning> {
                 Statement::Match(value, arms, fallback) => {
                     visit(value, &mut reads, &mut calls);
                     for (pattern, body) in arms {
-                        visit(pattern, &mut reads, &mut calls);
+                        visit(&pattern.value, &mut reads, &mut calls);
+                        if let Some(guard) = &pattern.guard {
+                            visit(guard, &mut reads, &mut calls);
+                        }
                         for statement in body {
                             visit_statement(statement, &mut declared, &mut reads, &mut calls);
                         }
@@ -601,7 +647,10 @@ fn visit_statement(
         Statement::Match(value, arms, fallback) => {
             visit(value, reads, calls);
             for (pattern, body) in arms {
-                visit(pattern, reads, calls);
+                visit(&pattern.value, reads, calls);
+                if let Some(guard) = &pattern.guard {
+                    visit(guard, reads, calls);
+                }
                 for statement in body {
                     visit_statement(statement, declared, reads, calls);
                 }

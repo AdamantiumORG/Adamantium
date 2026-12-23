@@ -1,10 +1,10 @@
 # Classes
 
-Classes declare typed fields and methods. `__new__` runs after construction:
+Classes declare typed fields and methods. Construction initializes fields in declaration
+order. The optional `__new__` lifecycle hook runs afterward when declared:
 
 ```adamantium
 class Counter(pub value:int) {
-    fun __new__() {}
     pub fun current() result:int { result=self.value; }
 }
 
@@ -26,3 +26,11 @@ cycle, alias, and lifecycle-hook behavior before those rules are specified.
 Use scalar fields or construct an explicit independent nested object when copy
 isolation matters. The compiler will gain deep copying only together with
 defined cycle handling and `__new__`, `__change__`, and `__remove__` ordering.
+
+Classes without `__new__` construct normally and emit no lifecycle call for
+construction. Truly empty explicit hooks also omit the call unless decorators
+add executable behavior. Explicit hooks retain their decorators and run after all fields
+are initialized. Class decorators apply to declared methods and hooks; they do
+not synthesize a missing hook. `__change__` and `__remove__` remain independent
+optional hooks. Generic classes and classes implementing traits follow the same
+construction rules.

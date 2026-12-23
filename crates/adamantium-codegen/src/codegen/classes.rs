@@ -1,7 +1,12 @@
 use super::*;
 
 impl Generator {
-    pub(super) fn construct_class(&mut self, id: u32, fields: &[Expression], constructor: &str) {
+    pub(super) fn construct_class(
+        &mut self,
+        id: u32,
+        fields: &[Expression],
+        constructor: &Option<String>,
+    ) {
         let mark = self.next_slot;
         let mut values = Vec::new();
         for field in fields {
@@ -24,9 +29,11 @@ impl Generator {
                 index * 16 + 8
             ));
         }
-        self.load(object);
-        let receiver = self.save();
-        self.call_saved(constructor, &[receiver]);
+        if let Some(constructor) = constructor {
+            self.load(object);
+            let receiver = self.save();
+            self.call_saved(constructor, &[receiver]);
+        }
         self.load(object);
         self.next_slot = mark;
         let _ = id;

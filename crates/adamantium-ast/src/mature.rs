@@ -75,6 +75,12 @@ pub struct Call {
     pub position: Position,
 }
 #[derive(Debug)]
+pub struct MatchPattern {
+    pub value: Expr,
+    pub guard: Option<Expr>,
+}
+
+#[derive(Debug)]
 pub enum Statement {
     Noop(Option<String>),
     Assign(usize, Expr),
@@ -100,7 +106,11 @@ pub enum Statement {
         adamantium_ir::typed::RangeEnd,
     ),
     ForEach(usize, Expr, Vec<Statement>),
-    Match(Expr, Vec<(Expr, Vec<Statement>)>, Option<Vec<Statement>>),
+    Match(
+        Expr,
+        Vec<(MatchPattern, Vec<Statement>)>,
+        Option<Vec<Statement>>,
+    ),
     Break,
     Continue,
     Exit(Option<Expr>),

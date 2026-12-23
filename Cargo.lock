@@ -29,6 +29,7 @@ dependencies = [
  "adamantium-testing",
  "adamantium-types",
  "adamantium-wasm",
+ "serde_json",
  "sha2",
  "toml",
  "wat",
@@ -68,6 +69,7 @@ name = "adamantium-diagnostics"
 version = "0.1.0"
 dependencies = [
  "adamantium-ast",
+ "serde_json",
  "unicode-width",
 ]
 

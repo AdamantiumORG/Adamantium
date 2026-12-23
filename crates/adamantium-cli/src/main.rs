@@ -34,6 +34,7 @@ use std::{
 #[derive(Clone, Copy, Debug, Default)]
 struct GlobalOptions {
     no_color: bool,
+    json: bool,
     force_color: bool,
     quiet: bool,
     verbose: bool,
@@ -49,8 +50,11 @@ fn main() -> ExitCode {
             return ExitCode::from(64);
         }
     };
+    diagnostics::set_json(options.json);
     diagnostics::set_color(
-        !options.no_color && (options.force_color || std::io::stderr().is_terminal()),
+        !options.json
+            && !options.no_color
+            && (options.force_color || std::io::stderr().is_terminal()),
     );
     let panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -67,7 +71,7 @@ fn main() -> ExitCode {
                 rendered.push_str(&format!("\n\nerror: aborting due to {count} previous error{}", if count == 1 { "" } else { "s" }));
             }
             if !options.quiet {
-                if !options.no_color && (options.force_color || std::io::stderr().is_terminal()) {
+                if !options.json && !options.no_color && (options.force_color || std::io::stderr().is_terminal()) {
                     eprintln!("{}", diagnostics::colorize(&rendered));
                 } else {
                     eprintln!("{rendered}");
@@ -82,6 +86,7 @@ fn global_options(arguments: &mut Vec<OsString>) -> Result<GlobalOptions, String
     let enabled = |name: &str| env::var_os(name).is_some_and(|value| value != "0");
     let mut options = GlobalOptions {
         no_color: env::var_os("NO_COLOR").is_some() || enabled("ADAMANTIUM_NO_COLOR"),
+        json: false,
         force_color: false,
         quiet: enabled("ADAMANTIUM_QUIET"),
         verbose: enabled("ADAMANTIUM_VERBOSE"),
@@ -95,6 +100,15 @@ fn global_options(arguments: &mut Vec<OsString>) -> Result<GlobalOptions, String
         // Everything after `run` may be a program argument, including --color.
         if argument == "run" {
             break;
+        }
+        if let Some(format) = argument.strip_prefix("--message-format=") {
+            options.json = match format {
+                "json" => true,
+                "human" => false,
+                _ => return Err("--message-format requires human or json".into()),
+            };
+            arguments.remove(index);
+            continue;
         }
         let color = argument.strip_prefix("--color=").map(str::to_owned);
         if argument == "--color" || color.is_some() {
@@ -232,6 +246,7 @@ Options:\n\
   --verbose         Show detailed test output\n\
   --quiet, -q       Suppress compiler error output\n\
   --color auto|always|never  Control diagnostic colors\n\
+  --message-format=json  Emit versioned JSON diagnostic records\n\
   --no-color        Disable terminal colors\n\
   --help, -h        Show this help\n\
   --version, -V     Show the compiler version\n\n\

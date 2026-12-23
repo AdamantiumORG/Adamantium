@@ -137,7 +137,7 @@ impl Visitor for Verifier<'_> {
         match &e.kind {
             Kind::Call(name, args) => self.call(name, args.len()),
             Kind::MethodCall(name, _, args) => self.call(name, args.len() + 1),
-            Kind::Construct(_, _, name) => self.call(name, 1),
+            Kind::Construct(_, _, Some(name)) => self.call(name, 1),
             Kind::Variable(slot) => self.slot(*slot, Some(e.ty)),
             Kind::Address(slot) => {
                 self.slot(*slot, None);

@@ -54,6 +54,56 @@ impl<'a> Renderer<'a> {
         output
     }
 
+    /// One versioned JSON record with byte spans and zero-based UTF-16 ranges.
+    pub fn render_json(&self, diagnostic: &Diagnostic) -> String {
+        use serde_json::json;
+        let label = |label: &Label| {
+            json!({
+                "span": { "start": label.span.start, "end": label.span.end },
+                "range": self.json_range(label.span),
+                "message": label.message,
+            })
+        };
+        json!({
+            "type": "diagnostic",
+            "version": 1,
+            "file": self.path,
+            "severity": match diagnostic.severity {
+                Severity::Error => "error", Severity::Warning => "warning",
+                Severity::Note => "note", Severity::Help => "help",
+            },
+            "code": diagnostic.code,
+            "message": diagnostic.message,
+            "stage": format!("{:?}", diagnostic.stage),
+            "primary": label(&diagnostic.primary),
+            "secondary": diagnostic.secondary.iter().map(label).collect::<Vec<_>>(),
+            "notes": diagnostic.notes,
+            "help": diagnostic.help,
+            "suggestions": diagnostic.suggestions.iter().map(|suggestion| json!({
+                "message": suggestion.message,
+                "applicability": format!("{:?}", suggestion.applicability),
+                "edits": suggestion.edits.iter().map(|edit| json!({
+                    "span": { "start": edit.span.start, "end": edit.span.end },
+                    "range": self.json_range(edit.span),
+                    "replacement": edit.replacement,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    fn json_range(&self, span: adamantium_ast::Span) -> serde_json::Value {
+        let position = |offset: u32| {
+            let mut offset = (offset as usize).min(self.source.len());
+            while !self.source.is_char_boundary(offset) {
+                offset -= 1;
+            }
+            let line = self.line_index(offset);
+            serde_json::json!({"line": line, "character": self.source[self.line_starts[line]..offset].encode_utf16().count()})
+        };
+        serde_json::json!({"start": position(span.start), "end": position(span.end)})
+    }
+
     fn paint(&self, text: &str, color: u8) -> String {
         if self.color {
             format!("\x1b[{color}m{text}\x1b[0m")

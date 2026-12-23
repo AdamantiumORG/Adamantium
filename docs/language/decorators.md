@@ -43,7 +43,8 @@ compile-time errors.
 
 ## Classes and exclusions
 
-A class decorator applies to its constructor and every method. A method can
+A class decorator applies to its declared lifecycle hooks and every method.
+It does not synthesize `__new__` when that hook is absent. A method can
 exclude an inherited decorator with `#[!name]`:
 
 ```adamantium

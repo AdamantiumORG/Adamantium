@@ -24,6 +24,7 @@ adamantium-project = { path = "../adamantium-project" }
 adamantium-testing = { path = "../adamantium-testing" }
 adamantium-types = { path = "../adamantium-types" }
 adamantium-wasm = { path = "../adamantium-wasm" }
+serde_json.workspace = true
 toml.workspace = true
 sha2.workspace = true
 

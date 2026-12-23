@@ -2191,3 +2191,16 @@ Resume this backlog only after all five foundation stages are complete.
 40. [ ] Perform the complete security audit
 41. [ ] Prepare Adamantium 1.0
 
+## Verified implementation increments (December 2026)
+
+- [x] Make `__new__` optional across parsing, typed IR, NASM, C11 and async workers.
+- [x] Elide truly empty constructor hooks without skipping decorators.
+- [x] Permit alternating field/index/method postfix chains.
+- [x] Check boolean match exhaustiveness and unreachable finite-domain branches.
+- [x] Emit versioned JSON diagnostics with UTF-16 ranges, labels and suggestions.
+- [x] Connect compiler JSON diagnostics and machine-applicable Code Actions to VS Code.
+- [x] Add boolean guards for literal/enum match patterns with ordered fallthrough.
+- [ ] Complete binding/structural patterns and wildcard guards.
+- [ ] Complete the broader language, memory, optimization, async and advanced-feature roadmap.
+
+See `IMPLEMENTATION_CHECKLIST.md` for validation results and remaining scope.
