@@ -8,6 +8,11 @@ fn test_runner_collects_parallel_results_and_stops_after_failure() {
     let root = std::env::temp_dir().join(format!("adamantium-linux-runner-{}", std::process::id()));
     fs::create_dir_all(root.join("code")).unwrap();
     fs::write(
+        root.join("Adamantium.toml"),
+        "[profile.dev]\ngarbage-collector='none'\n",
+    )
+    .unwrap();
+    fs::write(
         root.join("project.toml"),
         "name='LinuxRunner'\nversion='1.0.0'\ndescription=''\nauthors=[]\n",
     )
@@ -69,6 +74,11 @@ fn builds_and_runs_linux_x86_64_executable() {
     let root = std::env::temp_dir().join(format!("adamantium-linux-native-{}", std::process::id()));
     fs::create_dir_all(root.join("code")).unwrap();
     fs::write(
+        root.join("Adamantium.toml"),
+        "[profile.dev]\ngarbage-collector='none'\n",
+    )
+    .unwrap();
+    fs::write(
         root.join("project.toml"),
         "name=\"LinuxNative\"\nversion=\"1.0.0\"\ndescription=\"\"\nauthors=[]\n",
     )
@@ -121,6 +131,11 @@ fn builds_and_runs_linux_x86_64_executable() {
 fn optimized_native_programs_preserve_returns_arguments_and_live_optional_aliases() {
     let root = std::env::temp_dir().join(format!("adamantium-p1-native-{}", std::process::id()));
     fs::create_dir_all(root.join("code")).unwrap();
+    fs::write(
+        root.join("Adamantium.toml"),
+        "[profile.dev]\ngarbage-collector='none'\n",
+    )
+    .unwrap();
     fs::write(
         root.join("project.toml"),
         "name='P1Native'\nversion='1.0.0'\ndescription=''\nauthors=[]\n",
@@ -221,6 +236,11 @@ fn native_ranges_preserve_boundaries_control_flow_and_checked_addition() {
     let root =
         std::env::temp_dir().join(format!("adamantium-native-ranges-{}", std::process::id()));
     fs::create_dir_all(root.join("code")).unwrap();
+    fs::write(
+        root.join("Adamantium.toml"),
+        "[profile.dev]\ngarbage-collector='none'\n",
+    )
+    .unwrap();
     fs::write(
         root.join("project.toml"),
         "name='NativeRanges'\nversion='1.0.0'\ndescription=''\nauthors=[]\n",

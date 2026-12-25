@@ -8,18 +8,40 @@ impl Generator {
                 Instruction::Noop => (),
                 Instruction::Assign(slot, value) => {
                     self.expression(value);
-                    self.clone_class(value.ty);
-                    self.store(*slot);
+                    self.clone_expression(value);
+                    self.store_owned(*slot);
                 }
                 Instruction::Disconnect(destination, source) => {
                     self.load(*source);
                     self.store(*destination);
+                    if self.ownership {
+                        self.emit(format!("    lea rcx, {}\n    mov edx, {}\n    call ad_owned_capture_value", memory(*source, 0), function.types[*source].id()));
+                    }
+                }
+                Instruction::Move(destination, source) => {
+                    self.load(*source);
+                    self.store_owned(*destination);
+                    self.emit("    xor eax, eax\n    xor edx, edx");
+                    self.store(*source);
+                }
+                Instruction::Release(slot) => {
+                    self.emit("    xor eax, eax\n    xor edx, edx");
+                    self.store_owned(*slot);
                 }
                 Instruction::Remove(object, hook) => {
-                    if let Some(hook) = hook {
+                    if let Some(hook) = hook.as_deref().filter(|_| !(self.ownership && matches!(object.kind, Kind::Variable(slot) if self.borrowed_class_roots.contains(&slot)))) {
                         self.expression(object);
                         let receiver = self.save();
-                        self.call_saved(hook, &[receiver]);
+                        if self.ownership {
+                            self.load(receiver);
+                            self.emit("    mov rcx, rax\n    call ad_owned_remove");
+                            let error = self.error_target().to_owned();
+                            self.emit(format!(
+                                "    call ad_has_error\n    test eax, eax\n    jnz {error}"
+                            ));
+                        } else {
+                            self.call_saved(hook, &[receiver]);
+                        }
                     }
                 }
                 Instruction::Clamp(slot, low, high) => {
@@ -71,20 +93,33 @@ impl Generator {
                     self.set_class_field(object, *index, value, hook.as_deref());
                 }
                 Instruction::SetIndex(list, index, value, line) => {
+                    let independent = crate::typed::aom::independent_element_base(list, &self.replaceable_lists, &self.independent_field_owners);
                     self.expression(list);
                     let list = self.save();
                     self.expression(index);
                     let index = self.save();
+                    let ty = value.ty;
                     self.expression(value);
-                    self.clone_class(value.ty);
+                    self.clone_expression(value);
                     let value = self.save();
                     self.emit_list_bounds(list, index, *line);
+                    if self.ownership && crate::typed::aom::scopes::heap(ty) {
+                        self.load(list);
+                        self.emit("    mov rcx, rax");
+                        self.load(index);
+                        self.emit(format!("    mov rdx, rax\n    lea r8, {}\n    mov r9d, {}\n    call {}", memory(value, 0), ty.id(), if independent { "ad_owned_field_store" } else { "ad_owned_heap_field_store" }));
+                        if !independent {
+                            let error = self.error_target().to_owned();
+                            self.emit(format!("    test eax, eax\n    jnz {error}"));
+                        }
+                    } else {
                     self.load(list);
                     self.emit("    mov r11, rax");
                     self.load(index);
                     self.emit("    shl rax, 4\n    add r11, rax");
                     self.load(value);
                     self.emit("    mov [r11], rax\n    mov [r11 + 8], rdx");
+                    }
                 }
                 Instruction::If(condition, yes, no) => {
                     self.if_statement(condition, yes, no, function)
@@ -106,9 +141,11 @@ impl Generator {
                     self.match_statement(value, arms, fallback.as_deref(), function)
                 }
                 Instruction::Break => {
+                    self.owned_leave_checked(self.owned_loops.last().copied().flatten());
                     self.emit(format!("    jmp {}", self.loop_stack.last().unwrap().1))
                 }
                 Instruction::Continue => {
+                    self.owned_leave_checked(self.owned_loops.last().copied().flatten());
                     self.emit(format!("    jmp {}", self.loop_stack.last().unwrap().0))
                 }
                 Instruction::Return => self.emit(format!("    jmp ad_return_{}", function.name)),
@@ -140,7 +177,9 @@ fn allocation_free(instruction: &Instruction) -> bool {
         | Instruction::Break
         | Instruction::Continue
         | Instruction::Return
-        | Instruction::Disconnect(..) => true,
+        | Instruction::Disconnect(..)
+        | Instruction::Move(..)
+        | Instruction::Release(_) => true,
         Instruction::Assign(_, value) => scalar_expression(value),
         Instruction::If(condition, yes, no) => {
             scalar_expression(condition)

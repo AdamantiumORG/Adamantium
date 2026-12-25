@@ -14,9 +14,13 @@ impl Visitor for Effects {
             Instruction::Assign(slot, _)
             | Instruction::Clamp(slot, _, _)
             | Instruction::Disconnect(slot, _)
+            | Instruction::Release(slot)
             | Instruction::For(slot, ..)
             | Instruction::ForEach(slot, ..) => {
                 self.written.insert(*slot);
+            }
+            Instruction::Move(destination, source) => {
+                self.written.extend([*destination, *source]);
             }
             Instruction::SetField(..) | Instruction::SetIndex(..) | Instruction::Remove(..) => {
                 self.indirect = true

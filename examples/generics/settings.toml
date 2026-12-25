@@ -4,6 +4,4 @@ version="0.1.0"
 description="Generic function specialization"
 authors=["Adamantium contributors"]
 
-[dev]
-
-[release]
+# Memory management defaults to ownership in both profiles.

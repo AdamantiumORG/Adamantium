@@ -151,3 +151,86 @@ keeps scrutinee evaluation, guard side effects, and fallthrough identical across
 NASM, C11 and async worker interpretation without introducing a second runtime
 pattern evaluator. The temporary is an ordinary typed slot seen by GC/liveness
 and optimizer visitors.
+
+## Automatic ownership inference
+
+The mature checker validates possible offset origins with forward CFG data flow,
+then runs `mature/aom.rs` after async validation. Backward fixed-point liveness
+infers Class/List transfers and last-use root releases through `Move` and
+`Release` typed IR instructions. Visitors, optimizer effects, slot validation,
+NASM/C11 generators and the owned async interpreter understand both operations.
+No allocator or source ownership syntax is added.
+
+Native emitters derive read-only function summaries and exclusive argument plans
+from the final emitted IR. Exclusive plans require a dead unpinned source and
+no overlapping argument slot. Optional aggregate captures and opaque effects
+exclude unsafe elision. Catch boundaries clear temporary roots on both success
+and failure; full exceptional CFG edges remain outstanding. See the
+[memory model](../MEMORY_SAFETY.md#automatic-ownership-management-foundational-subset)
+for current coverage and limitations.
+
+## Verified deterministic allocation scopes
+
+`mature/aom/scopes.rs` verifies the default nontracing subset over the existing typed
+IR and slot identities. Loop-carried scalar List trees use a static independence
+proof and immediate typed replacement; other escaping loop values remain rejected. Try regions instead compute the heap slots
+observable outside the region and promote their current graphs on both exits.
+Heap-valued function results similarly promote before function cleanup.
+Fresh independent local classes permit scalar List field replacement. Other
+heap field writes and unknown opaque operations remain rejected. Typed class
+metadata now carries removal hook symbols; both backends emit ABI thunks and
+register lifecycle obligations with the existing allocation owners. This conservative region
+check does not replace the existing CFG liveness or general reference analysis.
+
+Both native generators carry allocation markers through their existing loop and
+error target stacks. Normal/error function exits, break/continue and caught
+failure paths unwind the appropriate markers. The runtime journals allocations
+in the existing registry and destroys actual backing owners at region exits.
+No second allocator, tracing algorithm, source ownership syntax or GC root frame
+is introduced. Compatibility modes and async interpretation remain available.
+
+Configuration resolution defaults to `ownership` before profile inheritance and
+CLI overrides are applied. Build and legacy analysis/emission entry points use
+the resolved memory mode, so no-file projects, `check`, project tests and `run`
+reach the same verifier/backend choice. Explicit `normal` and `none` select
+compatibility paths. Low-level IR emission APIs still require callers to select
+an emitter appropriate to their already-validated input; they do not resolve
+project configuration or bypass source ownership verification in the CLI.
+
+Lifecycle cleanup keeps ending scopes active while callbacks run, then releases
+backing owners. The optimizer treats hook metadata as a reachability root and
+preserves resource-bearing constant branch boundaries. `branch_promotions` and
+`try_promotions` account for implicit results as well as explicit slot uses.
+General escaping references still need heap-stable reference cells and complete
+interprocedural lifetime contracts; no source ownership annotations are added.
+
+Non-repeated synchronous heap field stores use a typed ownership write barrier.
+A transitive call graph marks repeated contexts, including method calls and
+implicit lifecycle dispatch; unproved repeated/shared writes stay rejected.
+`borrowed_class_roots` defers explicit binding-removal callbacks for optional
+captures and disconnected aliases. The registry tracks generation-tagged
+parent-before-field dependencies and drains callback-created obligations before
+freeing backing storage. No new tracing collector is introduced.
+
+Eager List replacement additionally proves independence from for-each collection
+pointers and from writes nested inside index/value evaluation. These temporary
+loan constraints pin reclamation eligibility, rather than changing general move
+inference or introducing copies. Lifecycle return transactions track callback
+mutations and publications using generation-tagged owner records.
+
+Async images use `scopes::worker_image` to lower the existing region observation
+plans into Release suffixes, interpreted as finally cleanup on every block exit.
+Worker snapshot objects keep their lifecycle obligation with their existing Arc
+owner; cancellation drops futures synchronously and cannot interrupt removal.
+Native class thunk registration transfers exported obligations back to the same
+native ownership registry. No native addresses enter worker values.
+
+Reference call contracts are inferred in
+`adamantium-semantics/src/mature/aom/lifetimes.rs`. Summaries carry possible
+reference-parameter origins across ordinary calls and recursive components;
+forward CFG states preserve branch/loop origins and removed targets. This uses
+existing typed IR storage identities and the scalar offset ABI. It does not
+make stack storage heap-stable. Unknown provenance and unsupported exceptional
+contracts fail validation. Native replacement plans also recognize mutable
+scalar List parameters supplied by independent copies or exclusive loans. Both
+backends retire dead exclusive caller roots after staging their values.

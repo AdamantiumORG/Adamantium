@@ -168,6 +168,8 @@ fn rewrite_block(block: &mut [Instruction], rewrite: &mut impl FnMut(&mut Expres
             }
             Instruction::Noop
             | Instruction::Disconnect(..)
+            | Instruction::Move(..)
+            | Instruction::Release(_)
             | Instruction::Break
             | Instruction::Continue
             | Instruction::Return

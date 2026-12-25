@@ -125,6 +125,10 @@ pub mod typed {
         Noop,
         Assign(usize, Expression<T, V>),
         Disconnect(usize, usize),
+        /// Transfer storage and clear the dead source root.
+        Move(usize, usize),
+        /// End a dead local root without invoking source-level lifecycle hooks.
+        Release(usize),
         Remove(Expression<T, V>, Option<String>),
         Clamp(usize, Expression<T, V>, Expression<T, V>),
         Print(Expression<T, V>, bool),
@@ -184,6 +188,8 @@ pub mod typed {
     #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub struct Class<T> {
         pub name: String,
+        #[serde(default)]
+        pub remove_hook: Option<String>,
         pub fields: Vec<ClassField<T>>,
     }
 
@@ -198,6 +204,16 @@ pub mod typed {
 impl typed::Program<adamantium_types::Type, adamantium_types::Value> {
     pub fn async_image(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("typed IR serializes without pointers")
+    }
+    pub fn async_image_for_ownership(&self, ownership: bool) -> Vec<u8> {
+        if ownership {
+            return self.async_image();
+        }
+        let mut image = self.clone();
+        for class in &mut image.classes {
+            class.remove_hook = None;
+        }
+        image.async_image()
     }
     pub fn from_async_image(bytes: &[u8]) -> Result<Self, String> {
         serde_json::from_slice(bytes).map_err(|error| format!("invalid async IR image: {error}"))

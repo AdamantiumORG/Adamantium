@@ -652,8 +652,331 @@ mod argument_regression_tests {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ad_exit(code: i32) -> ! {
     asynchronous::shutdown();
+    unsafe { types::leave_owned_scope(0) };
     unsafe { types::clear_optional_storage() };
     std::process::exit(code)
+}
+
+/// Exit a verified ownership-mode program without collector or registry-sweep
+/// fallback. A nonzero live-owner count is an ownership contract violation.
+///
+/// # Safety
+/// Native values are no longer used and no thread accesses this native heap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_exit(code: i32) -> ! {
+    asynchronous::shutdown();
+    unsafe { types::leave_owned_scope(0) };
+    if types::live_storage_allocations() != 0 {
+        eprintln!("ownership runtime error: allocation outside a reclaiming scope");
+        std::process::exit(2);
+    }
+    if let Some(error) = LAST_ERROR.with_borrow_mut(Option::take) {
+        eprintln!("{error}");
+        std::process::exit(if code == 0 { 2 } else { code });
+    }
+    std::process::exit(code)
+}
+
+/// Start a compiler-verified allocation scope without registering GC roots.
+#[unsafe(no_mangle)]
+pub extern "C" fn ad_owned_enter() -> usize {
+    types::enter_owned_scope()
+}
+
+/// # Safety
+/// The compiler must prove no allocation in this scope or its children escapes.
+/// All native access is synchronous; isolated workers must not access this heap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_leave(marker: usize) {
+    unsafe { types::leave_owned_scope(marker) };
+}
+
+/// Isolate cleanup errors from the error already unwinding the owning scope.
+unsafe extern "C" fn invoke_owned_destructor(context: usize, value: *const Value) {
+    let original = LAST_ERROR.with_borrow_mut(Option::take);
+    let depth = TRY_DEPTH.get();
+    TRY_DEPTH.set(depth + 1);
+    // SAFETY: context is a compiler-generated C ABI callback registered below.
+    let callback: unsafe extern "C" fn(*const Value) = unsafe { std::mem::transmute(context) };
+    unsafe { callback(value) };
+    TRY_DEPTH.set(depth);
+    let cleanup = LAST_ERROR.with_borrow_mut(Option::take);
+    LAST_ERROR.with_borrow_mut(|last| {
+        *last = match (original, cleanup) {
+            (Some(mut original), Some(cleanup)) => {
+                original
+                    .message
+                    .push_str(&format!("; during destruction: {cleanup}"));
+                Some(original)
+            }
+            (original, cleanup) => original.or(cleanup),
+        };
+    });
+}
+
+/// # Safety
+/// pointer is a successfully initialized owned object; callback follows C ABI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_hook(pointer: u64, callback: unsafe extern "C" fn(*const Value)) {
+    unsafe {
+        types::register_owned_destructor(pointer, invoke_owned_destructor, callback as usize)
+    };
+}
+
+/// Register initialized class fields as lifecycle ordering edges. This includes
+/// constructor-created backreferences to a parent still being initialized.
+///
+/// # Safety
+/// Pointer identifies a fully initialized class of type id with registered
+/// layout. Callback obeys the same contract as ad_owned_hook.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_hook_typed(
+    pointer: u64,
+    callback: unsafe extern "C" fn(*const Value),
+    id: u32,
+) {
+    unsafe {
+        ad_owned_hook(pointer, callback);
+        ad_owned_class_init(pointer, id);
+    }
+}
+
+/// # Safety
+/// Pointer identifies a fully initialized owned class with registered layout.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_class_init(pointer: u64, id: u32) {
+    unsafe {
+        let value = Value { lo: pointer, hi: 0 };
+        types::contain_owned_value(value, Type::Class(id));
+        let scope = types::owned_object_scope(pointer);
+        let graph = types::transfer_owned_typed_value(value, Type::Class(id), scope);
+        types::order_owned_field(pointer, &graph);
+    }
+}
+
+/// # Safety
+/// value is a live initialized container of the declared type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_contain(value: *const Value, ty: u32) {
+    unsafe {
+        types::contain_owned_value(
+            *value,
+            Type::from_id(ty).unwrap_or_else(|| panic!("invalid owned container type ID {ty}")),
+        )
+    };
+}
+
+/// # Safety
+/// source names count initialized live Values. transfer consumes a temporary.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_clone(
+    source: *const Value,
+    count: usize,
+    transfer: u32,
+) -> *mut Value {
+    let destination = if source.is_null() {
+        std::ptr::null_mut()
+    } else if count == 0 {
+        ad_object_new(1)
+    } else {
+        unsafe { ad_object_clone(source, count) }
+    };
+    unsafe { types::clone_owned_destructor(source as u64, destination as u64, transfer != 0) };
+    destination
+}
+
+/// # Safety
+/// pointer names a live object and its fields remain live during dispatch.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_remove(pointer: u64) {
+    unsafe { types::request_owned_destructor(pointer) };
+}
+
+/// Record a disconnected native Class alias without adding a copy.
+#[unsafe(no_mangle)]
+pub extern "C" fn ad_owned_capture(pointer: u64) {
+    types::capture_owned_class(pointer);
+}
+
+/// # Safety
+/// Value is a live disconnected alias of its declared aggregate type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_capture_value(value: *const Value, ty: u32) {
+    unsafe { types::capture_owned_value(*value, Type::from_id(ty).expect("checked alias type")) };
+}
+
+/// Replace a proven independent List root and reclaim its superseded arrays.
+///
+/// # Safety
+/// The compiler's replaceable_lists proof applies to slot. Incoming storage is
+/// live, independent of the old tree, and the function marker remains active.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_list_store(
+    marker: usize,
+    slot: *mut Value,
+    incoming: *const Value,
+    ty: u32,
+) {
+    let value = unsafe { *incoming };
+    let previous = unsafe { *slot };
+    if previous.lo != value.lo {
+        unsafe {
+            types::release_owned_list(previous, Type::from_id(ty).expect("checked List type"))
+        };
+    }
+    unsafe {
+        types::transfer_owned_typed_value(
+            value,
+            Type::from_id(ty).expect("checked List type"),
+            marker,
+        );
+        *slot = value;
+    }
+}
+
+/// Replace a scalar List field in a statically independent local class.
+///
+/// # Safety
+/// The field's old List arrays have no other observers; object names a live
+/// owned class, index is in bounds, and incoming is an independent List tree.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_field_store(
+    object: *mut Value,
+    index: usize,
+    incoming: *const Value,
+    ty: u32,
+) {
+    let marker = unsafe { types::owned_object_scope(object as u64) };
+    unsafe { ad_owned_list_store(marker, object.add(index), incoming, ty) };
+}
+
+/// Store a heap field whose old graph may still have live aliases.
+///
+/// # Safety
+/// object and index identify a live class field of type ty. The verifier proves
+/// this is not an unbounded repeated write. Existing aliases retain their owners.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_heap_field_store(
+    object: *mut Value,
+    index: usize,
+    incoming: *const Value,
+    ty: u32,
+) -> u32 {
+    let value = unsafe { *incoming };
+    let ty = Type::from_id(ty).expect("checked field type");
+    if let Err(message) = unsafe { types::check_owned_field(object as u64, value, ty) } {
+        report_error(RuntimeError {
+            kind: RuntimeErrorKind::Recoverable,
+            code: "EAOM001",
+            message,
+            line: None,
+        });
+        return 1;
+    }
+    let scope = unsafe { types::owned_object_scope(object as u64) };
+    unsafe {
+        let transfer = types::transfer_owned_typed_value(value, ty, scope);
+        types::order_owned_field(object as u64, &transfer);
+        *object.add(index) = value;
+    }
+    0
+}
+
+static OWNED_CLASS_HOOKS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<u32, usize>>,
+> = std::sync::LazyLock::new(Default::default);
+/// Register native dispatch for class snapshots exported by workers.
+#[unsafe(no_mangle)]
+pub extern "C" fn ad_owned_class_hook(id: u32, callback: unsafe extern "C" fn(*const Value)) {
+    OWNED_CLASS_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, callback as usize);
+}
+/// # Safety
+/// Pointer identifies newly exported, initialized class storage.
+unsafe fn initialize_exported_class(pointer: u64, id: u32) {
+    let callback = OWNED_CLASS_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .copied();
+    if let Some(callback) = callback {
+        unsafe {
+            types::register_owned_destructor(pointer, invoke_owned_destructor, callback);
+        }
+    }
+    unsafe {
+        ad_owned_class_init(pointer, id);
+    }
+}
+
+/// Register a compiler's class field layout before entering user code.
+///
+/// # Safety
+/// fields points to count readable (possibly unaligned) type IDs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_layout(id: u32, fields: *const u32, count: usize) {
+    let fields = (0..count)
+        .map(|index| {
+            Type::from_id(unsafe { fields.add(index).read_unaligned() })
+                .expect("checked field type")
+        })
+        .collect();
+    types::describe_owned_class(id, fields);
+}
+
+/// Typed branch/catch transfer, preserving only actual heap edges.
+///
+/// # Safety
+/// Same contract as ad_owned_return, with a matching type and registered layouts.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_return_typed(marker: usize, value: *const Value, ty: u32) {
+    unsafe {
+        types::transfer_owned_typed_value(
+            *value,
+            Type::from_id(ty).expect("checked type"),
+            marker.checked_sub(1).expect("caller scope"),
+        )
+    };
+}
+
+/// Finalize a function exit, transferring results only on successful cleanup.
+///
+/// # Safety
+/// marker is an active function scope with a caller. result is null or points
+/// to its live heap result, which has not yet been observed by the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_finish(marker: usize, result: *const Value, ty: u32) {
+    let transfer = if !result.is_null() && ad_has_error() == 0 {
+        Some(unsafe {
+            types::begin_owned_return(
+                *result,
+                Type::from_id(ty).expect("checked result type"),
+                marker.checked_sub(1).expect("caller scope"),
+            )
+        })
+    } else {
+        None
+    };
+    unsafe { types::leave_owned_scope(marker) };
+    if let Some(transfer) = transfer {
+        unsafe { types::end_owned_return(transfer, ad_has_error() != 0) };
+    }
+}
+
+/// Promote a returned value to the caller before destroying the callee scope.
+///
+/// # Safety
+/// `value` points to a live Value, and marker identifies the current function's
+/// allocation scope with an active caller scope immediately outside it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_return(marker: usize, value: *const Value) {
+    let destination = marker
+        .checked_sub(1)
+        .expect("owned return requires a caller scope");
+    // SAFETY: generated code keeps the result and all its allocations live.
+    unsafe { types::promote_owned_value(*value, destination) };
 }
 
 thread_local! {

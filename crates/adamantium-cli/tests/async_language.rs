@@ -17,6 +17,12 @@ impl Project {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(path.join("code")).unwrap();
+        // This fixture exercises features beyond the current ownership subset.
+        fs::write(
+            path.join("Adamantium.toml"),
+            "[profile.dev]\ngarbage-collector='none'\n",
+        )
+        .unwrap();
         fs::write(
             path.join("project.toml"),
             "name='AsyncTest'\nversion='1.0.0'\ndescription=''\nauthors=[]\n",
@@ -65,7 +71,7 @@ impl Project {
         let output = child.wait_with_output().unwrap();
         assert!(
             output.status.success(),
-            "{}",
+            "{backend} {level}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout)
@@ -709,6 +715,288 @@ fun main() { print.newline(async.await(compute())); }
     for backend in backends() {
         for level in ["-O0", "-O2"] {
             assert_eq!(project.run(backend, level), "42\n", "{backend} {level}");
+        }
+    }
+}
+
+#[test]
+fn inferred_local_list_transfers_survive_suspension_and_keep_task_snapshots() {
+    let project = Project::new(
+        r#"
+use std/[async, asyncfun];
+#[asyncfun]
+fun transferred() result:List[i32] {
+    var source=List[3,4];
+    var destination=source;
+    async.yield();
+    destination[0]=9;
+    result=destination;
+}
+#[asyncfun]
+fun snapshot(values:List[i32]) result:List[i32] {
+    async.yield();
+    var local=values;
+    local[0]=8;
+    result=local;
+}
+fun main() {
+    async.configure(2);
+    var original=List[1,2];
+    var task=snapshot(original);
+    original[0]=7;
+    print.newline(async.await(transferred()));
+    print.newline(async.await(task));
+    print.newline(original);
+}
+"#,
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O2"), "[9, 4]\n[8, 2]\n[7, 2]\n");
+    }
+}
+
+#[test]
+fn class_transfers_root_release_and_cancellation_keep_owned_task_boundaries() {
+    let project = Project::new(
+        r#"
+use std/[async, asyncfun];
+class Item(pub n:i32) {}
+class Empty() { pub fun value() r:i32 { r=6; } }
+#[asyncfun]
+fun empty() result:Empty { result=Empty(); async.yield(); }
+#[asyncfun]
+fun empties() result:List[Empty] { result=List[Empty(),Empty()]; async.yield(); }
+#[asyncfun]
+fun transferred() result:Item {
+    var source=Item(n=3);
+    var destination=source;
+    async.yield();
+    destination.n=9;
+    result=destination;
+}
+#[asyncfun]
+fun snapshot(value:Item) result:i32 { async.yield(); result=value.n; }
+#[asyncfun]
+fun busy(ready:Channel[i32]) result:None {
+    var source=Item(n=5);
+    var destination=source;
+    async.send(ready,destination.n);
+    loop { async.yield(); }
+}
+fun main() {
+    async.configure(2);
+    var emptyvalue=async.await(empty());
+    assert(emptyvalue.value()==6);
+    var emptylist=async.await(empties());
+    assert(emptylist[0].value()==6);
+    assert(emptylist[1].value()==6);
+    var original=Item(n=1);
+    var task=snapshot(original);
+    original.n=7;
+    var result=async.await(transferred());
+    print.newline(result.n);
+    print.newline(async.await(task));
+    print.newline(original.n);
+    var ready=async.channel():Channel[i32];
+    var running=async.spawn(busy(ready));
+    print.newline(async.receive(ready));
+    async.cancel(running);
+    var cancelled=try { async.await(running); };
+    print.newline(cancelled!=None);
+    print.newline(async.state(running));
+    async.close(ready);
+}
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in backends() {
+        for level in ["-O0", "-O2"] {
+            assert_eq!(project.run(backend, level), "9\n1\n7\n5\ntrue\nCancelled\n");
+        }
+    }
+}
+
+#[test]
+fn ownership_worker_hooks_complete_fail_and_cancel_without_suspending_cleanup() {
+    let project = Project::new(
+        r#"
+use std/[async,asyncfun];
+class Leaf(pub id:int) { fun __remove__() { print.newline(self.id); } }
+class Parent(pub &child:Leaf) { fun __remove__() { print.newline(20); } }
+class Broken(pub &child:Leaf) { fun __new__() { panic("construction"); } fun __remove__() { print.newline(999); } }
+class Failing(pub n:int) { fun __remove__() { panic("drop failed"); } }
+#[asyncfun]
+fun complete() r:int { var p=Parent(child=Leaf(id=10)); async.yield(); r=1; }
+#[asyncfun]
+fun failed() r:int { var p=Broken(child=Leaf(id=30)); r=0; }
+#[asyncfun]
+fun cleanupfails() r:int { var p=Failing(n=1); r=0; }
+#[asyncfun]
+fun busy(ready:Channel[int]) r:None { var p=Leaf(id=40); async.send(ready,1); loop { assert(p.id==40); async.yield(); } }
+fun main() {
+    async.configure(1);
+    print.newline(async.await(complete()));
+    var failedconstruction=try { async.await(failed()); };
+    assert(failedconstruction!=None);
+    var faileddrop=try { async.await(cleanupfails()); };
+    assert(faileddrop!=None);
+    var ready=async.channel():Channel[int];
+    var running=async.spawn(busy(ready));
+    async.receive(ready);
+    async.cancel(running);
+    var cancelled=try { async.await(running); };
+    assert(cancelled!=None);
+    print.newline("done");
+    async.close(ready);
+}
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in backends() {
+        for level in ["-O0", "-O2"] {
+            assert_eq!(project.run(backend, level), "20\n10\n1\n30\n40\ndone\n");
+        }
+    }
+}
+
+#[test]
+fn ownership_worker_captures_and_heap_results_keep_independent_hook_obligations() {
+    let project = Project::new(
+        r#"
+use std/[async,asyncfun];
+class Item(pub id:int) { fun __remove__() { print.newline(self.id); } }
+#[asyncfun]
+fun captured(value:Item) r:int { async.yield(); r=value.id; }
+#[asyncfun]
+fun produced() r:Item { r=Item(id=55); async.yield(); }
+#[asyncfun]
+fun nested() r:int { var local=Item(id=56); r=async.await(captured(local)); }
+#[asyncfun]
+fun sent(channel:Channel[Item]) r:None { var local=Item(id=57); async.send(channel,local); }
+fun main() {
+    async.configure(1);
+    var source=Item(id=50);
+    assert(async.await(captured(source))==50);
+    assert(source.id==50);
+    assert(async.await(nested())==56);
+    var channel=async.channel():Channel[Item];
+    async.await(sent(channel));
+    var packet=async.receive(channel);
+    assert(packet.id==57);
+    async.close(channel);
+    var result=async.await(produced());
+    assert(result.id==55);
+    print.newline("done");
+}
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in backends() {
+        for level in ["-O0", "-O2"] {
+            let output = project.run(backend, level);
+            let lines = output.lines().collect::<Vec<_>>();
+            assert_eq!(
+                lines.iter().filter(|&&s| s == "50").count(),
+                2,
+                "{backend} {level}: {output}"
+            );
+            assert_eq!(
+                lines.iter().filter(|&&s| s == "55").count(),
+                2,
+                "{backend} {level}: {output}"
+            );
+            for id in ["56", "57"] {
+                assert_eq!(
+                    lines.iter().filter(|&&s| s == id).count(),
+                    2,
+                    "{backend} {level}: {output}"
+                );
+            }
+            assert_eq!(lines.iter().filter(|&&s| s == "done").count(), 1);
+        }
+    }
+}
+
+#[test]
+fn ownership_worker_regions_and_shared_updates_release_retired_graphs() {
+    let project = Project::new(
+        r#"
+use std/[async,asyncfun];
+class Counter(pub n:int) {}
+class Item(pub &counter:Counter,pub id:int) { fun __remove__() { self.counter.n=self.counter.n+1; } }
+class Holder(pub &item:Item) {}
+class Printed(pub id:int) { fun __remove__() { print.newline(self.id); } }
+class Failing() { fun __remove__() { panic("scope cleanup"); } }
+fun failedvalue() r:Failing { r=Failing(); }
+#[asyncfun]
+fun updated() r:int {
+    var counter=Counter(n=0);
+    var holder=Holder(item=None);
+    var old=None:Optional[Item];
+    for i in 0..2000 {
+        old=holder.item;
+        holder.item=Item(counter=counter,id=i);
+        if old!=None { assert(old.id==i-1); }
+    }
+    holder.item=None;
+    old=None;
+    assert(counter.n==2000);
+    var cells=List[None:Optional[Item]];
+    for i in 0..2000 {
+        old=cells[0];
+        cells[0]=Item(counter=counter,id=i);
+        if old!=None { assert(old.id==i-1); }
+    }
+    cells[0]=None;
+    old=None;
+    assert(counter.n==4000);
+    r=counter.n;
+}
+#[asyncfun]
+fun scoped() r:int {
+    var caught=try { var local=Printed(id=60); panic("original"); };
+    assert(caught!=None);
+    var destructorerror=try { var failed=Failing(); };
+    assert(destructorerror!=None);
+    var returnederror=try { var returned=failedvalue(); };
+    assert(returnederror!=None);
+    if true { var branch=Printed(id=61); }
+    for i in 0..2 { var local=Printed(id=70+i); if i==0 { continue; } break; }
+    print.newline("scopes done");
+    r=1;
+}
+fun main() {
+    async.configure(1);
+    assert(async.await(updated())==4000);
+    assert(async.await(scoped())==1);
+}
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in backends() {
+        for level in ["-O0", "-O2"] {
+            assert_eq!(project.run(backend, level), "60\n61\n70\n71\nscopes done\n");
+        }
+    }
+}
+
+#[test]
+fn explicit_compatibility_modes_do_not_enable_automatic_worker_hooks() {
+    let project = Project::new(
+        r#"
+use std/[async,asyncfun];
+class Item(pub n:int) { fun __remove__() { print.newline(999); } }
+#[asyncfun]
+fun value() r:int { var item=Item(n=7); async.yield(); r=item.n; }
+fun main() { print.newline(async.await(value())); }
+"#,
+    );
+    for mode in ["normal", "none"] {
+        fs::write(project.0.join("Adamantium.toml"), format!("[profile.dev]\ngarbage-collector='{mode}'\n[profile.release]\ngarbage-collector='{mode}'\n")).unwrap();
+        for backend in backends() {
+            for level in ["-O0", "-O2"] {
+                assert_eq!(project.run(backend, level), "7\n");
+            }
         }
     }
 }

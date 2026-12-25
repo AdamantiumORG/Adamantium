@@ -55,6 +55,10 @@ fn execute(function: &Function) -> Result<Vec<Value>, String> {
         match statement {
             Instruction::Assign(slot, expression) => locals[*slot] = evaluate(expression, &locals)?,
             Instruction::Print(expression, _) => printed.push(evaluate(expression, &locals)?),
+            Instruction::Move(destination, source) => {
+                locals[*destination] = std::mem::take(&mut locals[*source]);
+            }
+            Instruction::Release(slot) => locals[*slot] = Value::default(),
             _ => panic!("unsupported oracle statement"),
         }
     }
@@ -193,4 +197,23 @@ fn value_numbering_scaling() {
         growth < 35.0,
         "value numbering should avoid quadratic scaling; 10x input took {growth:.2}x as long"
     );
+}
+
+#[test]
+fn transfer_and_release_invalidate_cleared_storage_during_constant_propagation() {
+    let mut function = function(
+        vec![
+            Instruction::Assign(0, literal(7)),
+            Instruction::Assign(1, literal(9)),
+            Instruction::Move(1, 0),
+            Instruction::Print(local(0), true),
+            Instruction::Print(local(1), true),
+            Instruction::Release(1),
+            Instruction::Print(local(1), true),
+        ],
+        2,
+    );
+    let expected = execute(&function).unwrap();
+    optimize_block(&mut function.instructions, &mut HashMap::new());
+    assert_eq!(execute(&function).unwrap(), expected);
 }

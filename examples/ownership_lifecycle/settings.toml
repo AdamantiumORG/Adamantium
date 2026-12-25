@@ -1,0 +1,7 @@
+[heading]
+name = "OwnershipLifecycle"
+version = "0.1.0"
+description = "Automatic removal and independent List replacement"
+authors = []
+
+# Ownership is the default; no garbage-collector setting is needed.

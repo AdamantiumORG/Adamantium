@@ -1,3 +1,4 @@
+pub mod aom;
 #[path = "async_check.rs"]
 mod async_check;
 pub mod visit;
@@ -44,12 +45,15 @@ pub fn check_module_diagnostic(
 enum TypeErrorLocation {
     Expression(syntax::Position),
     Statement(syntax::Position),
+    Reference(syntax::Position, syntax::Position),
 }
 
 impl TypeErrorLocation {
     fn position(self) -> syntax::Position {
         match self {
-            Self::Expression(position) | Self::Statement(position) => position,
+            Self::Expression(position)
+            | Self::Statement(position)
+            | Self::Reference(position, _) => position,
         }
     }
 }
@@ -69,6 +73,11 @@ fn check_located<'src>(
         let mut diagnostic = type_diagnostic(source, &error);
         if let Some(TypeErrorLocation::Expression(position)) = location.get() {
             diagnostic.primary.span = position.span;
+        }
+        if let Some(TypeErrorLocation::Reference(position, origin)) = location.get() {
+            diagnostic.primary.span = position.span;
+            diagnostic =
+                diagnostic.with_secondary(origin.span, "possible reference target declared here");
         }
         if let Some((expected, found)) = mismatch.get() {
             diagnostic.primary.message = Some(format!("expected `{expected}`, found `{found}`"));
@@ -259,9 +268,19 @@ fn check_with_mismatch(
                 .map(|(name, _)| name.clone())
                 .collect(),
         });
+        if let Err((statement, target)) = aom::validate_references(functions.last().unwrap()) {
+            let position = function.positions[statement];
+            let (name, origin) = &function.bindings[target];
+            location.set(Some(TypeErrorLocation::Reference(position, *origin)));
+            return Err(position.error(format!("reference may point to removed value `{name}` on another control-flow path; keep every possible target alive until its last reference is used")));
+        }
     }
-    async_check::validate_workers(program, &functions, location)?;
-    Ok(Program {
+    async_check::validate_workers(program, &functions, location, false)?;
+    for function in &mut functions {
+        aom::infer_moves(function);
+        aom::infer_releases(function);
+    }
+    let typed = Program {
         functions,
         class_sizes: program
             .classes
@@ -273,6 +292,11 @@ fn check_with_mismatch(
             .iter()
             .map(|class| ClassInfo {
                 name: class.name.clone(),
+                remove_hook: class
+                    .methods
+                    .iter()
+                    .find(|method| method.name == "__remove__")
+                    .map(|method| method.function.clone()),
                 fields: class
                     .fields
                     .iter()
@@ -285,7 +309,9 @@ fn check_with_mismatch(
             })
             .collect(),
         package_functions: HashMap::new(),
-    })
+    };
+    aom::validate_reference_calls(&typed)?;
+    Ok(typed)
 }
 
 fn validate_operator_methods(
@@ -1292,7 +1318,19 @@ impl Checker<'_> {
             ),
             Statement::Call(call) => Instruction::Call(self.call_expression(call)?),
             Statement::SetField(object, field_name, value) => {
-                let object = self.expression(object, None)?;
+                let line = match object {
+                    Expr::Spanned(_, position) | Expr::Field(_, _, position) => position.line(),
+                    _ => 0,
+                };
+                let mut object = self.expression(object, None)?;
+                if let Type::Optional(inner) = object.ty
+                    && let Some(ty @ Type::Class(_)) = Type::from_id(inner)
+                {
+                    object = Expression {
+                        ty,
+                        kind: Kind::Unwrap(Box::new(object), line),
+                    };
+                }
                 if matches!(object.ty, Type::Actor(_)) {
                     return Err("EASYNC001: actor state is private to its worker; use an asynclistener message".into());
                 }

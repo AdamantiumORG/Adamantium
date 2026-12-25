@@ -19,6 +19,24 @@ extern ad_has_error
 extern ad_is_trying
 extern ad_package_call
 
+extern ad_owned_hook_typed
+extern ad_owned_hook
+extern ad_owned_clone
+extern ad_owned_class_init
+extern ad_owned_contain
+extern ad_owned_capture_value
+extern ad_owned_capture
+extern ad_owned_remove
+extern ad_owned_list_store
+extern ad_owned_heap_field_store
+extern ad_owned_field_store
+extern ad_owned_finish
+extern ad_owned_class_hook
+extern ad_owned_layout
+extern ad_owned_return_typed
+extern ad_owned_return
+extern ad_owned_enter
+extern ad_owned_leave
 extern ad_gc_enter
 extern ad_gc_leave
 extern ad_gc_collect

@@ -13,7 +13,9 @@ use std::collections::{HashMap, HashSet};
 type State = HashMap<usize, Vec<syntax::Position>>;
 
 pub fn analyze(program: &syntax::Program, config: &Config) -> Vec<(syntax::Position, Diagnostic)> {
-    if config.text("on-memory-leak") == "pass" || config.text("garbage-collector") == "normal" {
+    if config.text("on-memory-leak") == "pass"
+        || matches!(config.text("garbage-collector"), "normal" | "ownership")
+    {
         return Vec::new();
     }
     let severity = if config.text("on-memory-leak") == "abort" {

@@ -1,0 +1,41 @@
+use std/[async,asyncfun];
+class Buffer(pub values:List[int]) {
+    fun __remove__() {
+        print.sameline("removed ");
+        print.newline(self.values[0]);
+    }
+}
+
+fun borrow_scalar(pointer:offset[int]) result:offset[int] {
+    result=pointer;
+}
+
+#[asyncfun]
+fun background() result:int {
+    var local=Buffer(values=List[7]);
+    async.yield();
+    result=local.values[0];
+}
+
+fun main() {
+    var scalar=10;
+    var borrowed=borrow_scalar(scalar.offset);
+    scalar=11;
+    assert(borrowed.by_offset==11);
+    async.configure(1);
+    assert(async.await(background())==7);
+    if true {
+        var temporary=Buffer(values=List[99]);
+        assert(temporary.values[0]==99);
+    }
+    var buffer=Buffer(values=List[0]);
+    for i in 0..4 {
+        buffer.values=List[i];
+    }
+    var carried=List[List[0]];
+    for i in 0..4 {
+        carried[0]=List[i];
+    }
+    print.newline(carried[0][0]);
+    print.newline("leaving main");
+}

@@ -2,6 +2,13 @@ use super::*;
 
 impl Generator {
     pub(super) fn function(&mut self, function: &Function) {
+        self.exclusive_calls =
+            crate::typed::aom::ExclusiveCalls::infer(function, &self.shared_calls);
+        self.borrowed_class_roots = crate::typed::aom::borrowed_class_roots(function);
+        self.independent_field_owners = crate::typed::aom::independent_field_owners(function);
+        self.replaceable_lists = crate::typed::aom::replaceable_lists(function);
+        self.branch_promotions = crate::typed::aom::scopes::branch_promotions(function);
+        self.try_promotions = crate::typed::aom::scopes::try_promotions(function);
         self.current_function_name.clone_from(&function.name);
         self.current_function_types.clone_from(&function.types);
         self.next_slot = function.types.len();
@@ -17,6 +24,8 @@ impl Generator {
             ));
             self.store(slot);
         }
+        let owner = self.owned_enter();
+        self.function_owner = owner;
         self.instructions(&function.instructions, function);
         self.error_targets.pop();
         self.emit(format!(
@@ -25,7 +34,25 @@ impl Generator {
             function.name
         ));
         self.emit(format!("ad_return_{}:", function.name));
-        self.emit("    call ad_gc_leave");
+        if self.ownership {
+            self.load(owner.expect("owned functions have a scope marker"));
+            self.emit("    mov rcx, rax");
+            if let Some(result) = function
+                .result
+                .filter(|&slot| crate::typed::aom::scopes::heap(function.types[slot]))
+            {
+                self.emit(format!(
+                    "    lea rdx, {}\n    mov r8d, {}",
+                    memory(result, 0),
+                    function.types[result].id()
+                ));
+            } else {
+                self.emit("    xor edx, edx\n    xor r8d, r8d");
+            }
+            self.emit("    call ad_owned_finish");
+        } else {
+            self.emit("    call ad_gc_leave");
+        }
         if let Some(slot) = function.result {
             self.load(slot);
         } else {
@@ -39,6 +66,11 @@ impl Generator {
             "    mov rax, rbp\n    mov r11, {slots}\nad_zero_{}:\n    test r11, r11\n    jz ad_roots_{}\n    sub rax, 16\n    mov qword [rax], 0\n    mov qword [rax + 8], 0\n    dec r11\n    jmp ad_zero_{}\nad_roots_{}:\n    lea rcx, [rbp - {bytes}]\n    mov rdx, {slots}\n    call ad_gc_enter\n",
             function.name, function.name, function.name, function.name
         );
+        let initialize = if self.ownership {
+            initialize.replace("    call ad_gc_enter\n", "")
+        } else {
+            initialize
+        };
         self.text.insert_str(start, &initialize);
         self.text.insert_str(start,&format!("ad_fun_{}:\n    push rbp\n    mov rbp, rsp\n    mov r11, {frame}\nad_probe_{}:\n    cmp r11, 4096\n    jb ad_tail_{}\n    sub rsp, 4096\n    test byte [rsp], 0\n    sub r11, 4096\n    jmp ad_probe_{}\nad_tail_{}:\n    sub rsp, r11\n    test byte [rsp], 0\n",function.name,function.name,function.name,function.name,function.name));
     }

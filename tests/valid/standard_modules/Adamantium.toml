@@ -1,0 +1,3 @@
+# Compatibility fixture: this feature is outside the current ownership subset.
+[profile.dev]
+garbage-collector = "none"

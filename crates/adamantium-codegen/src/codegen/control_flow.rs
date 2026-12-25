@@ -12,9 +12,9 @@ impl Generator {
         let end = self.label("if_end");
         self.expression(condition);
         self.emit(format!("    test rax, rax\n    jz {else_label}"));
-        self.instructions(yes, function);
+        self.owned_block(yes, function);
         self.emit(format!("    jmp {end}\n{else_label}:"));
-        self.instructions(no, function);
+        self.owned_block(no, function);
         self.emit(format!("{end}:"));
     }
 
@@ -29,10 +29,20 @@ impl Generator {
         let end = self.label("loop_end");
         self.loop_stack.push((start.clone(), end.clone()));
         self.emit(format!("{start}:\n    call ad_gc_collect"));
+        let condition_owner = self.owned_enter();
         self.expression(condition);
+        if condition_owner.is_some() {
+            let condition_value = self.save();
+            self.owned_leave_checked(condition_owner);
+            self.load(condition_value);
+        }
         let jump = if until { "jnz" } else { "jz" };
         self.emit(format!("    test rax, rax\n    {jump} {end}"));
+        let owner = self.owned_enter();
+        self.owned_loops.push(owner);
         self.instructions(body, function);
+        self.owned_leave_checked(owner);
+        self.owned_loops.pop();
         self.emit(format!("    jmp {start}\n{end}:"));
         self.loop_stack.pop();
     }
@@ -42,7 +52,11 @@ impl Generator {
         let end = self.label("loop_end");
         self.loop_stack.push((start.clone(), end.clone()));
         self.emit(format!("{start}:\n    call ad_gc_collect"));
+        let owner = self.owned_enter();
+        self.owned_loops.push(owner);
         self.instructions(body, function);
+        self.owned_leave_checked(owner);
+        self.owned_loops.pop();
         self.emit(format!("    jmp {start}\n{end}:"));
         self.loop_stack.pop();
     }
@@ -84,7 +98,11 @@ impl Generator {
             memory(slot, 0),
             end_operand
         ));
+        let owner = self.owned_enter();
+        self.owned_loops.push(owner);
         self.instructions(body, function);
+        self.owned_leave_checked(owner);
+        self.owned_loops.pop();
         self.emit(format!("{increment}:"));
         if inclusive {
             // The immutable iterator is bounded by the endpoint. Stop before
@@ -124,6 +142,8 @@ impl Generator {
         self.emit(format!("{condition}:\n    call ad_gc_collect"));
         self.load(index);
         self.emit(format!("    cmp rax, {}\n    jae {end}", memory(list, 8)));
+        let owner = self.owned_enter();
+        self.owned_loops.push(owner);
         self.load(list);
         self.emit("    mov r11, rax");
         self.load(index);
@@ -131,6 +151,8 @@ impl Generator {
         self.clone_class(element_ty);
         self.store(slot);
         self.instructions(body, function);
+        self.owned_leave_checked(owner);
+        self.owned_loops.pop();
         self.emit(format!(
             "{increment}:\n    mov rax, {}\n    inc rax\n    xor edx, edx",
             memory(index, 0)
@@ -156,11 +178,11 @@ impl Generator {
             let pattern = self.save();
             self.evaluate(7, value.ty, value.ty, &[matched_value, pattern]);
             self.emit(format!("    test rax, rax\n    jz {next}"));
-            self.instructions(body, function);
+            self.owned_block(body, function);
             self.emit(format!("    jmp {end}\n{next}:"));
         }
         if let Some(body) = fallback {
-            self.instructions(body, function);
+            self.owned_block(body, function);
         }
         self.emit(format!("{end}:"));
     }

@@ -6,6 +6,12 @@ impl Project {
         let root =
             std::env::temp_dir().join(format!("adamantium-optimization-{}", std::process::id()));
         fs::create_dir_all(root.join("code")).unwrap();
+        // This fixture exercises features beyond the current ownership subset.
+        fs::write(
+            root.join("Adamantium.toml"),
+            "[profile.dev]\ngarbage-collector='none'\n",
+        )
+        .unwrap();
         fs::write(
             root.join("project.toml"),
             "name='Optimization'\nversion='1.0.0'\ndescription=''\nauthors=[]\n",

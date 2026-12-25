@@ -187,6 +187,10 @@ fn create_project(case: &Case) -> Result<TemporaryProject, String> {
     )
     .map_err(|error| error.to_string())?;
     fs::write(root.join("requirement.toml"), "[packages]\n").map_err(|error| error.to_string())?;
+    let settings = case.directory.join("Adamantium.toml");
+    if settings.is_file() {
+        fs::copy(settings, root.join("Adamantium.toml")).map_err(|error| error.to_string())?;
+    }
     for entry in fs::read_dir(&case.directory)
         .map_err(|error| error.to_string())?
         .collect::<Result<Vec<_>, _>>()

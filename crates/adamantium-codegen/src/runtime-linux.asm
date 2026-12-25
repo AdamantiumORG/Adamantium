@@ -18,6 +18,24 @@ extern ad_has_error
 extern ad_is_trying
 extern ad_package_call
 
+extern ad_owned_hook_typed
+extern ad_owned_hook
+extern ad_owned_clone
+extern ad_owned_class_init
+extern ad_owned_contain
+extern ad_owned_capture_value
+extern ad_owned_capture
+extern ad_owned_remove
+extern ad_owned_list_store
+extern ad_owned_heap_field_store
+extern ad_owned_field_store
+extern ad_owned_finish
+extern ad_owned_class_hook
+extern ad_owned_layout
+extern ad_owned_return_typed
+extern ad_owned_return
+extern ad_owned_enter
+extern ad_owned_leave
 extern ad_gc_enter
 extern ad_gc_leave
 extern ad_gc_collect
@@ -154,5 +172,155 @@ ad_linux_input:
     mov rdi, rcx
     mov rsi, rdx
     call ad_input
+    add rsp, 8
+    ret
+
+ad_linux_owned_enter:
+    sub rsp, 8
+    call ad_owned_enter
+    add rsp, 8
+    ret
+
+ad_linux_owned_leave:
+    mov rdi, rcx
+    sub rsp, 8
+    call ad_owned_leave
+    add rsp, 8
+    ret
+
+ad_linux_owned_return:
+    mov rdi, rcx
+    mov rsi, rdx
+    sub rsp, 8
+    call ad_owned_return
+    add rsp, 8
+    ret
+
+ad_linux_owned_hook:
+    mov rdi, rcx
+    mov rsi, rdx
+    sub rsp, 8
+    call ad_owned_hook
+    add rsp, 8
+    ret
+
+ad_linux_owned_clone:
+    mov rdi, rcx
+    mov rsi, rdx
+    mov edx, r8d
+    sub rsp, 8
+    call ad_owned_clone
+    add rsp, 8
+    ret
+
+ad_linux_owned_remove:
+    mov rdi, rcx
+    sub rsp, 8
+    call ad_owned_remove
+    add rsp, 8
+    ret
+
+ad_linux_owned_list_store:
+    mov rdi, rcx
+    mov rsi, rdx
+    mov rdx, r8
+    mov ecx, r9d
+    sub rsp, 8
+    call ad_owned_list_store
+    add rsp, 8
+    ret
+
+ad_linux_owned_field_store:
+    mov rdi, rcx
+    mov rsi, rdx
+    mov rdx, r8
+    mov ecx, r9d
+    sub rsp, 8
+    call ad_owned_field_store
+    add rsp, 8
+    ret
+
+ad_linux_owned_finish:
+    mov rdi, rcx
+    mov rsi, rdx
+    mov edx, r8d
+    sub rsp, 8
+    call ad_owned_finish
+    add rsp, 8
+    ret
+
+ad_linux_owned_class_hook:
+    push rbp
+    mov rbp, rsp
+    mov edi, ecx
+    mov rsi, rdx
+    call ad_owned_class_hook
+    pop rbp
+    ret
+ad_linux_owned_layout:
+    mov edi, ecx
+    mov rsi, rdx
+    mov rdx, r8
+    sub rsp, 8
+    call ad_owned_layout
+    add rsp, 8
+    ret
+
+ad_linux_owned_return_typed:
+    mov rdi, rcx
+    mov rsi, rdx
+    mov edx, r8d
+    sub rsp, 8
+    call ad_owned_return_typed
+    add rsp, 8
+    ret
+
+ad_linux_owned_heap_field_store:
+    mov rdi, rcx
+    mov rsi, rdx
+    mov rdx, r8
+    mov ecx, r9d
+    sub rsp, 8
+    call ad_owned_heap_field_store
+    add rsp, 8
+    ret
+
+ad_linux_owned_capture:
+    mov rdi, rcx
+    sub rsp, 8
+    call ad_owned_capture
+    add rsp, 8
+    ret
+
+ad_linux_owned_hook_typed:
+    mov rdi, rcx
+    mov rsi, rdx
+    mov edx, r8d
+    sub rsp, 8
+    call ad_owned_hook_typed
+    add rsp, 8
+    ret
+
+ad_linux_owned_class_init:
+    mov rdi, rcx
+    mov esi, edx
+    sub rsp, 8
+    call ad_owned_class_init
+    add rsp, 8
+    ret
+
+ad_linux_owned_contain:
+    mov rdi, rcx
+    mov esi, edx
+    sub rsp, 8
+    call ad_owned_contain
+    add rsp, 8
+    ret
+
+ad_linux_owned_capture_value:
+    mov rdi, rcx
+    mov esi, edx
+    sub rsp, 8
+    call ad_owned_capture_value
     add rsp, 8
     ret

@@ -11,12 +11,16 @@ impl Generator {
         let mut values = Vec::new();
         for field in fields {
             self.expression(field);
-            self.clone_class(field.ty);
+            self.clone_expression(field);
             values.push(self.save());
         }
         self.emit(format!(
             "    mov ecx, {}\n    call ad_object_new\n    xor edx, edx",
-            fields.len()
+            if self.ownership {
+                fields.len().max(1)
+            } else {
+                fields.len()
+            }
         ));
         let object = self.save();
         for (index, value) in values.iter().enumerate() {
@@ -34,9 +38,20 @@ impl Generator {
             let receiver = self.save();
             self.call_saved(constructor, &[receiver]);
         }
+        if self.ownership && self.classes[id as usize].remove_hook.is_some() {
+            self.load(object);
+            self.emit(format!(
+                "    mov rcx, rax\n    lea rdx, [rel ad_drop_{id}]\n    mov r8d, {id}\n    call ad_owned_hook_typed"
+            ));
+        }
+        if self.ownership && self.classes[id as usize].remove_hook.is_none() {
+            self.load(object);
+            self.emit(format!(
+                "    mov rcx, rax\n    mov edx, {id}\n    call ad_owned_class_init"
+            ));
+        }
         self.load(object);
         self.next_slot = mark;
-        let _ = id;
     }
 
     pub(super) fn class_field(&mut self, object: &Expression, index: usize) {
@@ -56,10 +71,22 @@ impl Generator {
     ) {
         let mark = self.next_slot;
         self.expression(object);
+        if self.ownership
+            && self
+                .classes
+                .iter()
+                .any(|class| class.remove_hook.as_deref() == Some(name))
+        {
+            self.emit("    mov rcx, rax\n    call ad_owned_remove");
+            let error = self.error_target().to_owned();
+            self.emit(format!("    call ad_has_error\n    test eax, eax\n    jnz {error}\n    xor eax, eax\n    xor edx, edx"));
+            self.next_slot = mark;
+            return;
+        }
         let mut slots = vec![self.save()];
         for argument in arguments {
             self.expression(argument);
-            self.clone_class(argument.ty);
+            self.clone_expression(argument);
             slots.push(self.save());
         }
         self.call_saved(name, &slots);
@@ -76,16 +103,29 @@ impl Generator {
         self.expression(object);
         let receiver = self.save();
         self.expression(value);
-        self.clone_class(value.ty);
+        self.clone_expression(value);
         let field_value = self.save();
-        self.load(receiver);
-        self.emit("    mov r11, rax");
-        self.load(field_value);
-        self.emit(format!(
-            "    mov [r11 + {}], rax\n    mov [r11 + {}], rdx",
-            index * 16,
-            index * 16 + 8
-        ));
+        if self.ownership
+            && crate::typed::aom::independent_list(value.ty)
+            && matches!(object.kind, Kind::Variable(slot) if self.independent_field_owners.contains(&slot))
+        {
+            self.load(receiver);
+            self.emit(format!("    mov rcx, rax\n    mov edx, {index}\n    lea r8, {}\n    mov r9d, {}\n    call ad_owned_field_store", memory(field_value, 0), value.ty.id()));
+        } else if self.ownership && crate::typed::aom::scopes::heap(value.ty) {
+            self.load(receiver);
+            self.emit(format!("    mov rcx, rax\n    mov edx, {index}\n    lea r8, {}\n    mov r9d, {}\n    call ad_owned_heap_field_store", memory(field_value, 0), value.ty.id()));
+            let error = self.error_target().to_owned();
+            self.emit(format!("    test eax, eax\n    jnz {error}"));
+        } else {
+            self.load(receiver);
+            self.emit("    mov r11, rax");
+            self.load(field_value);
+            self.emit(format!(
+                "    mov [r11 + {}], rax\n    mov [r11 + {}], rdx",
+                index * 16,
+                index * 16 + 8
+            ));
+        }
         if let Some(hook) = hook {
             self.call_saved(hook, &[receiver]);
         }
@@ -118,6 +158,16 @@ impl Generator {
         self.print_text(")", newline);
     }
 
+    pub(super) fn clone_expression(&mut self, value: &Expression) {
+        let previous = self.cloning_rvalue;
+        self.cloning_rvalue = matches!(
+            value.kind,
+            Kind::Construct(..) | Kind::List(..) | Kind::MethodCall(..)
+        ) || matches!(&value.kind, Kind::Call(name, _) if !name.starts_with('$') || name == "$async.await" || name == "$async.receive");
+        self.clone_class(value.ty);
+        self.cloning_rvalue = previous;
+    }
+
     pub(super) fn clone_class(&mut self, ty: Type) {
         match ty {
             Type::Class(id)
@@ -140,10 +190,14 @@ impl Generator {
                     &[source],
                 );
             }
-            Type::Class(id) => self.emit(format!(
-                "    mov rcx, rax\n    mov edx, {}\n    call ad_object_clone\n    xor edx, edx",
-                self.class_sizes[id as usize]
-            )),
+            Type::Class(id) => {
+                let count = self.class_sizes[id as usize];
+                if self.ownership {
+                    self.emit(format!("    mov rcx, rax\n    mov edx, {}\n    mov r8d, {}\n    call ad_owned_clone\n    xor edx, edx", count, u8::from(self.cloning_rvalue)));
+                } else {
+                    self.emit(format!("    mov rcx, rax\n    mov edx, {count}\n    call ad_object_clone\n    xor edx, edx"));
+                }
+            }
             Type::List(inner) => self.clone_list(
                 Type::from_id(inner).expect("checked List element type must be available"),
             ),

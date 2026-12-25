@@ -4,6 +4,7 @@ pub trait Visitor {
     fn statement(&mut self, _statement: &Instruction) {}
     fn expression(&mut self, _expression: &Expression) {}
     fn leave_statement(&mut self, _statement: &Instruction) {}
+    fn leave_expression(&mut self, _expression: &Expression) {}
 }
 
 pub fn visit_block(block: &[Instruction], visitor: &mut impl Visitor) {
@@ -54,6 +55,8 @@ pub fn visit_block(block: &[Instruction], visitor: &mut impl Visitor) {
             }
             Instruction::Noop
             | Instruction::Disconnect(..)
+            | Instruction::Move(..)
+            | Instruction::Release(_)
             | Instruction::Break
             | Instruction::Continue
             | Instruction::Return
@@ -98,4 +101,5 @@ pub fn visit_expression(e: &Expression, visitor: &mut impl Visitor) {
         Kind::Try(body) => visit_block(body, visitor),
         Kind::Constant(_) | Kind::Variable(_) | Kind::Address(_) | Kind::String(_) => {}
     }
+    visitor.leave_expression(e);
 }

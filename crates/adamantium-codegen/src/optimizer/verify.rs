@@ -7,6 +7,25 @@ pub(super) fn verify(program: &Program, entry: &str) -> Result<(), String> {
         .iter()
         .map(|f| (f.name.as_str(), f.parameters))
         .collect::<HashMap<_, _>>();
+    for (id, class) in program.classes.iter().enumerate() {
+        if let Some(hook) = &class.remove_hook {
+            let Some(function) = program.functions.iter().find(|f| f.name == *hook) else {
+                return Err(format!(
+                    "class '{}' has a missing removal hook '{hook}'",
+                    class.name
+                ));
+            };
+            if function.parameters != 1
+                || function.result.is_some()
+                || function.types.first() != Some(&Type::Class(id as u32))
+            {
+                return Err(format!(
+                    "class '{}' has an invalid removal hook signature",
+                    class.name
+                ));
+            }
+        }
+    }
     let mut names = HashSet::new();
     for function in &program.functions {
         if !names.insert(&function.name) {
@@ -92,6 +111,14 @@ impl Visitor for Verifier<'_> {
                 self.slot(*slot, None);
                 self.slot(*destination, None);
             }
+            Instruction::Move(dst, src) => {
+                self.slot(*dst, None);
+                self.slot(*src, self.function.types.get(*dst).copied());
+                if dst == src {
+                    self.fail("storage transfer requires distinct source and destination");
+                }
+            }
+            Instruction::Release(slot) => self.slot(*slot, None),
             Instruction::Clamp(slot, a, b) => {
                 self.slot(*slot, Some(a.ty));
                 self.slot(*slot, Some(b.ty));

@@ -77,7 +77,7 @@ pub fn create(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("could not create target directory: {e}"))?;
     fs::write(
         root.join("settings.toml"),
-        format!("[heading]\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"\"\nauthors = []\nprofessional = false\n\n[dev]\n\n[release]\n"),
+        format!("[heading]\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"\"\nauthors = []\nprofessional = false\n\n# Ownership is the default; set garbage-collector = \"normal\" to opt into GC.\n[dev]\n\n[release]\n"),
     )
     .map_err(|e| format!("could not create settings.toml: {e}"))?;
     fs::write(root.join("requirement.toml"), "[packages]\n")
@@ -121,7 +121,7 @@ pub fn initialize(root: &Path) -> Result<(), String> {
     }
     fs::write(
         root.join("settings.toml"),
-        format!("[heading]\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"\"\nauthors = []\nprofessional = false\n\n[dev]\n\n[release]\n"),
+        format!("[heading]\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"\"\nauthors = []\nprofessional = false\n\n# Ownership is the default; set garbage-collector = \"normal\" to opt into GC.\n[dev]\n\n[release]\n"),
     )
     .map_err(|e| format!("could not create settings.toml: {e}"))?;
     fs::write(root.join("requirement.toml"), "[packages]\n")

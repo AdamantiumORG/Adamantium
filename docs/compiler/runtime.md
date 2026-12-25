@@ -43,8 +43,9 @@ recognizes interior object/string pointers. Collection is amortized over new
 allocations rather than tracing at every statement.
 
 This is an existing synchronous tracing collector. Build profiles select
-`garbage-collector = "normal"` to enable safepoints; the default `"none"`
-retains registered backing storage until process exit. Synchronous generated
+`garbage-collector = "normal"` explicitly to enable safepoints. The default
+`"ownership"` selects the checked allocation-scope path described below; explicit
+`"none"` retains registered backing storage until process exit. Synchronous generated
 code accesses this heap on the main thread. Async worker
 futures use independently owned Rust values and never access it. Collection's
 unsafe API requires every live native alias to be reachable from registered roots
@@ -116,3 +117,114 @@ Async metadata and source-level types are checked in the production frontend.
 Transitive worker-call validation rejects offsets, actor-state access and
 unsupported host operations. See [the language API, runnable examples and
 implementation limits](../async-runtime.md).
+
+## AOM integration boundary
+
+`Move` transfers a Class/List slot and clears its source; `Release` clears a dead
+root. Native storage remains owned by the configured collector, which preserves
+reachable nested allocations. With collection disabled, root clearing does not
+free native storage. Catch-boundary cleanup clears failed expression temporaries
+before constructing the error result. User lifecycle hooks are not automatic.
+
+Shared/exclusive synchronous arguments remain rooted in caller/callee frames.
+The async interpreter moves or drops existing owned values for Move/Release;
+task capture and channel snapshots remain unchanged. Rust future unwinding
+retains its existing cancellation/frame cleanup. The worker path reuses its
+existing Arc owners rather than adding an allocator or reference-counting layer.
+Ownership mode adds automatic lifecycle dispatch below; full-language GC-free
+safety remains unfinished.
+
+## Nontracing allocation scopes
+
+`garbage-collector = "ownership"` uses the existing storage registry with an
+allocation journal per active scope. `ad_owned_enter()` returns the previous
+scope depth. `ad_owned_leave(marker)` removes and drops allocation owners down
+to that depth in reverse allocation order. Drops run outside the registry lock.
+Box destruction returns actual bytes to the allocator; clearing a Value root
+alone does not. Child scopes do not reclaim borrowed parent allocations.
+
+The generated entry wrapper, functions, loop iterations and try bodies carry
+markers. Return/error labels unwind function markers, loop transfers unwind
+iteration markers, and catch labels unwind try markers before creating their
+error result. `ad_owned_exit()` unwinds remaining scopes and checks that no
+native allocation owners remain. It does not call the collector or sweep the
+registry. `ad_exit()` retains compatibility shutdown behavior for other modes.
+
+This path requires successful `mature::aom::scopes::validate`.
+`ad_owned_layout` registers immutable class field types before user code.
+`ad_owned_return_typed` follows exact typed edges into the marker's parent for
+branch/catch cleanup. Address-shaped numeric values are excluded. The older
+untyped transfer ABI remains available to trusted host callers; generated
+ownership code uses typed traversal for lifecycle accuracy. `ad_owned_finish` handles function exits:
+it provisionally transfers a successful heap result, cleans the function scope,
+and settles the generation-tagged return transaction after destruction. Fresh
+fields attached during callbacks join the transaction. Failed private graphs are
+reclaimed; graphs published into surviving owners retain their valid ownership.
+Borrowed caller allocations never enter the rollback transaction.
+
+`ad_owned_hook` registers a successfully initialized object's compiler thunk.
+`ad_owned_clone` transfers temporary obligations or copies independent ones;
+`ad_owned_remove` consumes the obligation for explicit removal. Scope cleanup
+consumes pending callbacks before invocation, isolates runtime errors, runs the
+remaining callbacks, and finally drops backing owners. All ending storage and
+scope identities remain live during callbacks. Empty owned classes allocate a
+private cell so their obligations cannot collide. Value layout is unchanged.
+
+`ad_owned_list_store` reclaims statically independent scalar List trees, removes
+their journal records and transfers replacement arrays into the function scope.
+`ad_owned_field_store` applies the same operation at a proven independent local
+class field, using the owning object's scope. These are actual allocator frees,
+not root clearing. `ad_owned_heap_field_store` handles non-repeated shared or
+other heap writes by typed graph transfer; it retains superseded graph owners
+for valid aliases. Captured Class binding removal defers the callback. A pending
+callback prevents backing reclamation. The dynamic lifecycle queue handles
+new fields created by destructors and generation-tagged ordering dependencies;
+cycle handling selects cycle members before their downstream children. They add no collector or second ownership registry.
+
+The verifier continues to reject unproved repeated native shared heap writes,
+heap offsets and unknown operations. Workers use their existing Arc snapshot
+owners for automatic hooks and cancellation-safe synchronous cleanup. See the
+[memory model](../MEMORY_SAFETY.md#deterministic-allocation-scopes-default-subset)
+for the exact supported contracts and remaining limitations.
+
+Typed containment metadata defers explicit removal of nested class elements.
+The native clone ABI receives the declared class field count: zero-field async
+snapshots are never read as one-field objects, even though independently owned
+empty class identities allocate one private cell. NASM ownership helper calls
+use the platform ABI adapters, with regression checks on emitted calls.
+
+Worker lifecycle hooks run in a non-suspending interpreter poll with fairness
+checkpoints disabled; async intrinsics are rejected both transitively at compile
+time and defensively during cleanup. Callback errors do not skip field release.
+A live frame receives cleanup errors; cancellation/final-result teardown reports
+unconsumed errors to stderr. Class and List backing owners release children in
+reverse order, and overwritten worker values are dropped outside field locks.
+Actor failed responses await terminal publication, so cancellation cleanup cannot
+still be running when that response reports failure.
+
+`scopes::worker_image` serializes lexical cleanup using existing typed Release
+operations. Trailing releases are finally edges in the interpreter and run for
+errors, early returns, loop transfers and normal exits. Outside-observed roots
+retain their owners using the same scope transfer analysis as native code.
+`ad_owned_class_hook` registers native class thunks for worker exports. Both
+backends emit this registration and the NASM platform adapters preserve its ABI.
+Compatibility images omit automatic hook metadata for explicit normal/none.
+
+When a uniquely owned worker result transfers to another live frame, its cleanup
+error destination transfers with it. Root replacement and final-owner release
+rebind cleanup errors before dispatch, so a caller's try can catch destructor
+failures from values returned by helpers. Aliased objects keep storage alive;
+the frame releasing the final owner receives the cleanup error. Without a live
+frame (cancelled futures or cached terminal results), the diagnostic sink reports
+remaining errors after cleanup.
+
+Scalar offset call results retain the existing raw slot-address ABI; verified
+borrowed parameters require no allocation or runtime promotion. A caller's slot
+must outlive every reference use. There is no new stable-cell or mutable-borrow
+ABI. Mutable scalar List helper parameters use independent backing copies or
+proven exclusive argument loans. An exclusive caller root is cleared after
+argument staging in NASM and C11, because `ad_owned_list_store` may reclaim that
+array when the callee rebinds its parameter. Shared read-only parameter borrows
+remain ineligible for eager replacement. General shared native graphs still
+need explicit root/alias release relationships; the scope registry and sticky
+captures alone cannot establish bounded arbitrary graph replacement.

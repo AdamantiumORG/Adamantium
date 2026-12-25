@@ -384,7 +384,7 @@ fn settings_heading_profiles_and_gc_control_generated_code() {
 fn garbage_collector_requires_a_known_string_mode() {
     let p = Project::new();
     let defaults = success(&p.build(&["--print-config"]));
-    assert!(defaults.contains("garbage-collector = \"none\""));
+    assert!(defaults.contains("garbage-collector = \"ownership\""));
     for value in ["true", "false", "42", "'unknown'"] {
         p.config(&format!("[profile.dev]\ngarbage-collector={value}\n"));
         let output = p.build(&["--print-config"]);
@@ -404,7 +404,7 @@ fn custom_top_level_profiles_and_optional_gc() {
         vec!["--profile", "example_build_setting", "--print-config"],
     ] {
         let output = success(&p.build(&args));
-        assert!(output.contains("garbage-collector = \"none\""));
+        assert!(output.contains("garbage-collector = \"ownership\""));
         if args.len() > 1 {
             assert!(output.contains("opt-level = \"2\""));
         }
@@ -424,7 +424,7 @@ fn custom_top_level_profiles_and_optional_gc() {
     );
     fs::write(p.0.join("settings.toml"), heading).unwrap();
     for args in [vec!["--print-config"], vec!["--release", "--print-config"]] {
-        assert!(success(&p.build(&args)).contains("garbage-collector = \"none\""));
+        assert!(success(&p.build(&args)).contains("garbage-collector = \"ownership\""));
     }
 }
 
@@ -494,6 +494,12 @@ fn allocation_retention_policies_run_before_emission_on_both_backends() {
 }
 
 fn analysis_config(project: &Project, body: &str) {
+    let body = if body.contains("garbage-collector=") {
+        body.to_owned()
+    } else {
+        body.replace("[dev]\n", "[dev]\ngarbage-collector='none'\n")
+            .replace("[release]\n", "[release]\ngarbage-collector='none'\n")
+    };
     fs::write(
         project.0.join("settings.toml"),
         format!(
@@ -629,5 +635,154 @@ fn gc_modes_control_native_collection_and_root_registration() {
             });
             assert_eq!(calls, mode == "normal", "{mode}: {operation}");
         }
+    }
+}
+
+#[test]
+fn ownership_is_the_default_for_missing_empty_and_inherited_settings() {
+    let p = Project::new();
+    for config in [
+        None,
+        Some(""),
+        Some("[profile.dev]\nopt-level=0\n"),
+        Some(
+            "[profile.base]\nopt-level=2\n[profile.child]\ninherits='base'\n[build]\nprofile='child'\n",
+        ),
+    ] {
+        if let Some(config) = config {
+            p.config(config);
+        }
+        let output = success(&p.build(&["--print-config"]));
+        assert!(
+            output.contains("garbage-collector = \"ownership\""),
+            "{output}"
+        );
+    }
+    p.config("[profile.base]\ngarbage-collector='normal'\n[profile.child]\ninherits='base'\n");
+    let inherited = success(&p.build(&["--profile", "child", "--print-config"]));
+    assert!(inherited.contains("garbage-collector = \"normal\""));
+    for mode in ["ownership", "normal", "none"] {
+        let overridden = success(&p.build(&[
+            "--profile",
+            "child",
+            "--garbage-collector",
+            mode,
+            "--print-config",
+        ]));
+        assert!(overridden.contains(&format!("garbage-collector = \"{mode}\"")));
+    }
+    assert!(
+        !p.build(&["--garbage-collector", "unknown", "--print-config"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn new_and_initialized_projects_inherit_ownership_without_a_mode_setting() {
+    for initialize in [false, true] {
+        let p = Project::new();
+        let directory = p.0.join("FreshProject");
+        if initialize {
+            fs::create_dir(&directory).unwrap();
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+            .arg(if initialize { "init" } else { "new" })
+            .arg(&directory)
+            .output()
+            .unwrap();
+        success(&output);
+        let settings = fs::read_to_string(directory.join("settings.toml"))
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap();
+        for profile in ["dev", "release"] {
+            assert!(settings[profile].get("garbage-collector").is_none());
+            let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .arg("build")
+                .arg(&directory)
+                .args(["--profile", profile, "--print-config"])
+                .output()
+                .unwrap();
+            assert!(success(&output).contains("garbage-collector = \"ownership\""));
+        }
+    }
+}
+
+#[test]
+fn both_native_emitters_use_the_selected_memory_mode_without_fallback() {
+    let p = Project::new();
+    fs::write(
+        p.0.join("code/main.ad"),
+        "fun main() { for i in 0..3 { var values=List[i]; print.newline(values[0]); } }",
+    )
+    .unwrap();
+    for mode in [None, Some("ownership"), Some("normal"), Some("none")] {
+        let ownership = mode.is_none() || mode == Some("ownership");
+        for emit in ["c", "assembly"] {
+            let mut args = vec!["--emit", emit, "-O0"];
+            if let Some(mode) = mode {
+                args.extend(["--garbage-collector", mode]);
+            }
+            let output = success(&p.build(&args));
+            let source = fs::read_to_string(output.trim().strip_prefix("Built ").unwrap()).unwrap();
+            if emit == "c" {
+                assert_eq!(source.contains("size_t owner=ad_owned_enter();"), ownership);
+                assert_eq!(source.contains(" ad_gc_collect();"), mode == Some("normal"));
+                assert_eq!(source.contains("ad_owned_exit(0)"), ownership);
+            } else {
+                let body = source.split("ad_cli_main:").nth(1).unwrap();
+                assert_eq!(
+                    body.lines().any(|line| matches!(
+                        line.trim(),
+                        "call ad_owned_enter" | "call ad_linux_owned_enter"
+                    )),
+                    ownership
+                );
+                assert_eq!(
+                    body.lines().any(|line| matches!(
+                        line.trim(),
+                        "call ad_gc_collect" | "call ad_linux_gc_collect"
+                    )),
+                    mode == Some("normal")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn default_ownership_rejects_unsupported_programs_in_build_check_and_run() {
+    let p = Project::new();
+    fs::write(
+        p.0.join("code/main.ad"),
+        "fun main() { var x=List[\"old\"]; for i in 0..2 { x=List[\"new\"]; } print.newline(x); }",
+    )
+    .unwrap();
+    for command in ["build", "check", "run"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+            .arg(command)
+            .arg(&p.0)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("ownership mode") && error.contains("heap assignment can escape"),
+            "{command}: {error}"
+        );
+    }
+    for mode in ["normal", "none"] {
+        p.config(&format!("[profile.dev]\ngarbage-collector='{mode}'\n"));
+        success(&p.build(&["--emit", "c"]));
+        let checked = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+            .arg("check")
+            .arg(&p.0)
+            .output()
+            .unwrap();
+        success(&checked);
+        let overridden = p.build(&["--garbage-collector", "ownership", "--emit", "c"]);
+        assert!(!overridden.status.success());
+        assert!(String::from_utf8_lossy(&overridden.stderr).contains("ownership mode"));
     }
 }

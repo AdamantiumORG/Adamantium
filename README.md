@@ -14,6 +14,17 @@ language from scratch. Its Rust compiler turns `.ad` source into native
 Windows, Linux and macOS executables through NASM (x86-64) or a portable C11
 backend (x86-64 and ARM64).
 
+Ownership-based memory management is the default. Its current checked subset
+is incomplete: unsupported lifetime and lifecycle patterns fail compilation.
+Verified workers dispatch cleanup hooks automatically, including cancellation;
+cleanup hooks cannot suspend. General escaping raw offsets and arbitrary shared
+native graph reclamation remain unsupported.
+Tracing GC is optional and requires `garbage-collector = "normal"` in the active
+profile, or `adamantium build --garbage-collector normal`. Explicit `"none"`
+retains the legacy no-GC behavior. See the [memory model](docs/MEMORY_SAFETY.md)
+for supported features and limitations; full-language ownership safety is not
+established.
+
 ```text
 $ adamantium new HelloWorld
 $ cd HelloWorld

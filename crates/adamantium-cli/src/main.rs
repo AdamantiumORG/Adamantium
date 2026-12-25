@@ -234,6 +234,7 @@ Options:\n\
   -O0, -O1, -O2, -O3, -Os, -Oz    Select optimization level (default: -O1)\n\
   --release         Build with the release profile\n\
   --profile NAME    Select a built-in or custom settings.toml profile\n\
+  --garbage-collector MODE  ownership (default), normal, or none\n\
   --opt-level LEVEL Select 0, 1, 2, 3, s, z (3/z extend C backend optimization)\n\
   --target TRIPLE   Select a supported target; native selects the host\n\
   --target-cpu CPU  generic or native (native requires the C backend)\n\
@@ -885,8 +886,9 @@ fn test_program(
     root: &Path,
     tests_source: &str,
     test: &TestDefinition,
-) -> Result<(PathBuf, String, typed::Program), String> {
-    let options = load_frontend_options(root, None)?;
+) -> Result<(PathBuf, String, typed::Program, build_config::Config), String> {
+    let config = build_config::Config::load(root, &build_config::Overrides::default())?;
+    let options = frontend_options(&config);
     let (root, project_name, mut sources, bindings, professional) = project_sources(root, options)?;
     let main = sources
         .iter_mut()
@@ -898,8 +900,8 @@ fn test_program(
         "\nfun __adamantium_test_entry() result:None {{ {}(); }}\n",
         test.name
     ));
-    let program = analyze_sources(&root, &sources, bindings, professional, options)?;
-    Ok((root, project_name, program))
+    let program = analyze_sources(&root, &sources, bindings, professional, options, &config)?;
+    Ok((root, project_name, program, config))
 }
 
 fn list_tests(root: &Path) -> Result<(), String> {
@@ -936,7 +938,7 @@ fn run_tests(root: &Path, filter: Option<&str>, verbose: bool) -> Result<ExitCod
     );
     let mut prepared = VecDeque::new();
     for (index, test) in tests.iter().enumerate() {
-        let (root, project_name, program) = test_program(&canonical, &source, test)?;
+        let (root, project_name, program, config) = test_program(&canonical, &source, test)?;
         let output_name = format!("{}_test_{index}", project_name);
         let executable = emit_executable(
             &root,
@@ -945,6 +947,7 @@ fn run_tests(root: &Path, filter: Option<&str>, verbose: bool) -> Result<ExitCod
             "__adamantium_test_entry",
             &output_name,
             optimizer::Level::default(),
+            &config,
         )?;
         prepared.push_back((index, test.clone(), root, executable));
     }
@@ -1018,8 +1021,11 @@ fn no_more_args(mut args: impl Iterator<Item = OsString>) -> Result<(), String> 
 }
 
 fn build(root: &Path, level: optimizer::Level) -> Result<PathBuf, String> {
-    let (root, name, statements) = analyze(root)?;
-    emit_executable(&root, &name, &statements, "main", &name, level)
+    let config = build_config::Config::load(root, &build_config::Overrides::default())?;
+    let options = frontend_options(&config);
+    let (root, name, sources, bindings, professional) = project_sources(root, options)?;
+    let statements = analyze_sources(&root, &sources, bindings, professional, options, &config)?;
+    emit_executable(&root, &name, &statements, "main", &name, level, &config)
 }
 
 fn emit_executable(
@@ -1029,6 +1035,7 @@ fn emit_executable(
     entry: &str,
     output_name: &str,
     level: optimizer::Level,
+    memory_config: &build_config::Config,
 ) -> Result<PathBuf, String> {
     let _guard = configured_build::BuildLock::acquire(root.join(".adamantium-build-lock"))?;
     emit_configured(
@@ -1039,6 +1046,7 @@ fn emit_executable(
         output_name,
         level,
         None,
+        memory_config,
     )
 }
 
@@ -1051,6 +1059,7 @@ fn emit_configured(
     output_name: &str,
     level: optimizer::Level,
     config: Option<&build_config::Config>,
+    memory_config: &build_config::Config,
 ) -> Result<PathBuf, String> {
     let target = root.join("target");
     fs::create_dir_all(&target).map_err(|e| e.to_string())?;
@@ -1090,8 +1099,12 @@ fn emit_configured(
         fs::write(
             &source,
             configured_build::gc_source(
-                native_target::source_text(&optimized, entry)?,
-                config,
+                native_target::source_text(
+                    &optimized,
+                    entry,
+                    memory_config.text("garbage-collector") == "ownership",
+                )?,
+                Some(memory_config),
                 true,
             ),
         )
@@ -1123,14 +1136,23 @@ fn emit_configured(
 
     let optimize_assembly =
         config.map_or(level.optimizes_assembly(), |config| config.flag("peephole"));
-    let standalone = optimize_assembly
+    let ownership = memory_config.text("garbage-collector") == "ownership";
+    let standalone = (optimize_assembly && !ownership)
         .then(|| codegen::standalone_assembly(&optimized, entry))
         .flatten();
     let runtime_free = standalone.is_some();
-    let assembly =
-        standalone.unwrap_or_else(|| codegen::assembly_entry(&optimized, entry, optimize_assembly));
-    fs::write(&asm, configured_build::gc_source(assembly, config, false))
-        .map_err(|e| e.to_string())?;
+    let assembly = standalone.unwrap_or_else(|| {
+        if ownership {
+            codegen::assembly_entry_owned(&optimized, entry, optimize_assembly)
+        } else {
+            codegen::assembly_entry(&optimized, entry, optimize_assembly)
+        }
+    });
+    fs::write(
+        &asm,
+        configured_build::gc_source(assembly, Some(memory_config), false),
+    )
+    .map_err(|e| e.to_string())?;
     if config.is_some_and(|c| c.text("emit") == "assembly") {
         return Ok(asm);
     }
@@ -1954,8 +1976,15 @@ fn analyze_configured(
 ) -> Result<(PathBuf, String, typed::Program), String> {
     let options = load_frontend_options(root, config)?;
     let (root, name, sources, bindings, professional) = project_sources(root, options)?;
-    let statements =
-        analyze_sources_configured(&root, &sources, bindings, professional, config, options)?;
+    let statements = analyze_sources_configured(
+        &root,
+        &sources,
+        bindings,
+        professional,
+        config,
+        options,
+        config.is_some(),
+    )?;
     Ok((root, name, statements))
 }
 
@@ -2049,8 +2078,17 @@ fn analyze_sources(
     bindings: Vec<packages::Binding>,
     professional: bool,
     options: adamantium_compiler::FrontendOptions,
+    config: &build_config::Config,
 ) -> Result<typed::Program, String> {
-    analyze_sources_configured(root, sources, bindings, professional, None, options)
+    analyze_sources_configured(
+        root,
+        sources,
+        bindings,
+        professional,
+        Some(config),
+        options,
+        false,
+    )
 }
 
 fn analyze_sources_configured(
@@ -2060,7 +2098,17 @@ fn analyze_sources_configured(
     professional: bool,
     config: Option<&build_config::Config>,
     options: adamantium_compiler::FrontendOptions,
+    build_policies: bool,
 ) -> Result<typed::Program, String> {
+    let loaded = if config.is_none() {
+        Some(build_config::Config::load(
+            root,
+            &build_config::Overrides::default(),
+        )?)
+    } else {
+        None
+    };
+    let config = config.or(loaded.as_ref());
     let source_path = root.join("code/main.ad");
     let mut frontend_errors = Vec::new();
     for (module, source) in sources {
@@ -2117,7 +2165,7 @@ fn analyze_sources_configured(
             .map_or("", |(_, source)| source.as_str());
         diagnostics::render_diagnostic(&located.diagnostic, &path, source)
     })?;
-    if let Some(config) = config {
+    if let Some(config) = config.filter(|_| build_policies) {
         let reports = memory_analysis::analyze(&parsed, config);
         let mut errors = Vec::new();
         for (position, diagnostic) in reports {
@@ -2142,6 +2190,9 @@ fn analyze_sources_configured(
         .into_iter()
         .map(|binding| (binding.canonical, binding.function))
         .collect();
+    if config.is_some_and(|config| config.text("garbage-collector") == "ownership") {
+        typed::aom::scopes::validate(&statements, &parsed)?;
+    }
     let warning_paths = sources
         .iter()
         .map(|(module, _)| {

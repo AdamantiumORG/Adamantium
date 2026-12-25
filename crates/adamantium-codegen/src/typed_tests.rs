@@ -1080,3 +1080,74 @@ fn guarded_patterns_require_boolean_guards_and_unconditional_coverage() {
         assert!(error.contains(message), "{error}");
     }
 }
+
+#[test]
+fn aom_elides_only_proven_dead_list_copies_in_both_backends() {
+    let dead = checked("fun main() { var x=List[1]; var y=x; y[0]=2; print.newline(y); }").unwrap();
+    let live = checked(
+        "fun main() { var x=List[1]; var y=x; y[0]=2; print.newline(y); print.newline(x); }",
+    )
+    .unwrap();
+    let native_dead = crate::codegen::assembly_entry(&dead, "main", false);
+    let native_live = crate::codegen::assembly_entry(&live, "main", false);
+    assert_eq!(
+        native_live.matches("object_clone\n").count(),
+        native_dead.matches("object_clone\n").count() + 1
+    );
+    let portable_dead = crate::portable::emit(&dead, "main").unwrap();
+    let portable_live = crate::portable::emit(&live, "main").unwrap();
+    assert_eq!(
+        portable_live.matches("ad_object_clone(fields").count(),
+        portable_dead.matches("ad_object_clone(fields").count() + 1
+    );
+}
+
+#[test]
+fn aom_read_only_calls_borrow_but_mutating_calls_keep_parameter_copies() {
+    let read = checked("fun access(x:List[int]) r:int { r=x[0]; } fun main() { var x=List[1]; print.newline(access(x)); print.newline(x); }").unwrap();
+    let write = checked("fun access(x:List[int]) r:int { x[0]=2; r=x[0]; } fun main() { var x=List[1]; print.newline(access(x)); print.newline(x); }").unwrap();
+    let native_read = crate::codegen::assembly_entry(&read, "main", false);
+    let native_write = crate::codegen::assembly_entry(&write, "main", false);
+    assert_eq!(
+        native_write.matches("object_clone\n").count(),
+        native_read.matches("object_clone\n").count() + 1
+    );
+    let portable_read = crate::portable::emit(&read, "main").unwrap();
+    let portable_write = crate::portable::emit(&write, "main").unwrap();
+    assert_eq!(
+        portable_write.matches("ad_object_clone(fields").count(),
+        portable_read.matches("ad_object_clone(fields").count() + 1
+    );
+}
+
+#[test]
+fn aom_exclusive_access_elides_only_unobservable_parameter_copies() {
+    for (definition, initializer) in [
+        (
+            "fun modify(x:List[int]) r:int { x[0]=9; r=x[0]; }",
+            "List[1]",
+        ),
+        (
+            "class C(pub n:int) {} fun modify(x:C) r:int { x.n=9; r=x.n; }",
+            "C(n=1)",
+        ),
+    ] {
+        let dead = checked(&format!(
+            "{definition} fun main() {{ var x={initializer}; print.newline(modify(x)); }}"
+        ))
+        .unwrap();
+        let live = checked(&format!("{definition} fun main() {{ var x={initializer}; print.newline(modify(x)); print.newline(x); }}")).unwrap();
+        let dead_native = crate::codegen::assembly_entry(&dead, "main", false);
+        let live_native = crate::codegen::assembly_entry(&live, "main", false);
+        assert_eq!(
+            live_native.matches("object_clone\n").count(),
+            dead_native.matches("object_clone\n").count() + 1
+        );
+        let dead_c = crate::portable::emit(&dead, "main").unwrap();
+        let live_c = crate::portable::emit(&live, "main").unwrap();
+        assert_eq!(
+            live_c.matches("ad_object_clone(fields").count(),
+            dead_c.matches("ad_object_clone(fields").count() + 1
+        );
+    }
+}

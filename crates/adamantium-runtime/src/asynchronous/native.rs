@@ -8,7 +8,7 @@ type Images = Mutex<HashMap<(u64, u64), Arc<Program>>>;
 static IMAGES: OnceLock<Images> = OnceLock::new();
 
 /// The caller owns all native roots for the duration of this synchronous copy.
-unsafe fn import(value: Value, ty: Type, program: &Program, depth: usize) -> Outcome {
+unsafe fn import(value: Value, ty: Type, program: &Arc<Program>, depth: usize) -> Outcome {
     if depth > 256 {
         return Err("cyclic or deeply nested native value cannot be transferred".into());
     }
@@ -30,7 +30,17 @@ unsafe fn import(value: Value, ty: Type, program: &Program, depth: usize) -> Out
                     )?
                 });
             }
-            Owned::Object(id, Arc::new(Mutex::new(fields)))
+            let object = super::WorkerObject::new(
+                id,
+                fields,
+                program.clone(),
+                false,
+                Arc::new(super::CleanupErrors::default()),
+            );
+            object
+                .initialized
+                .store(true, std::sync::atomic::Ordering::Release);
+            Owned::Object(id, Arc::new(object))
         }
         Type::List(inner) => {
             let ty = Type::from_id(inner).ok_or("invalid List type")?;
@@ -48,7 +58,7 @@ unsafe fn import(value: Value, ty: Type, program: &Program, depth: usize) -> Out
                     )?
                 });
             }
-            Owned::List(Arc::new(Mutex::new(fields)))
+            Owned::List(Arc::new(super::WorkerList::new(fields)))
         }
         Type::Optional(inner) => {
             let ty = Type::from_id(inner).ok_or("invalid Optional type")?;
@@ -86,8 +96,32 @@ fn export(value: Owned) -> Result<Value, String> {
         Owned::Scalar(_, value) => value,
         Owned::String(value) => types::managed_string(value.as_bytes().into()),
         Owned::Handle(value) => types::managed_resource(value),
-        Owned::Object(_, ref fields) | Owned::List(ref fields) => {
-            let list = matches!(value, Owned::List(_));
+        Owned::Object(id, ref object) => {
+            let fields = object
+                .lock()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .map(export)
+                .collect::<Result<Vec<_>, _>>()?;
+            let pointer =
+                types::managed_object(if fields.is_empty() && types::ownership_scopes_active() {
+                    vec![Value::default()].into_boxed_slice()
+                } else {
+                    fields.into_boxed_slice()
+                }) as u64;
+            if types::ownership_scopes_active() {
+                unsafe {
+                    crate::initialize_exported_class(pointer, id);
+                }
+                object
+                    .armed
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+            Value { hi: 0, lo: pointer }
+        }
+        Owned::List(ref fields) => {
+            let list = true;
             let fields = fields
                 .lock()
                 .unwrap()

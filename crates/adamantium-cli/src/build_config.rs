@@ -4,7 +4,7 @@ use adamantium_codegen::target::{OperatingSystem, Target};
 use std::{collections::BTreeMap, ffi::OsString, fs, path::Path};
 
 const DEFAULTS: &str = r#"
-garbage-collector = "none"
+garbage-collector = "ownership"
 on-memory-leak = "pass"
 on-unsafe-code = "pass"
 opt-level = "1"
@@ -168,6 +168,7 @@ impl Overrides {
             }
             let key = match text {
                 "--profile" => "profile",
+                "--garbage-collector" => "garbage-collector",
                 "--target" => "target",
                 "--target-cpu" => "target-cpu",
                 "--lto" => "lto",
@@ -650,7 +651,7 @@ fn validate_values(values: &toml::Table) -> Result<(), String> {
                 }
             }
             "garbage-collector" => {
-                if ![Some("none"), Some("normal")].contains(&value.as_str()) {
+                if ![Some("none"), Some("normal"), Some("ownership")].contains(&value.as_str()) {
                     return Err(invalid());
                 }
             }

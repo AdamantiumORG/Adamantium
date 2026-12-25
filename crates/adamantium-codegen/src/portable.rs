@@ -64,6 +64,24 @@ extern void ad_try_begin(void);
 extern void ad_try_end(V*);
 extern uint32_t ad_has_error(void);
 extern uint32_t ad_is_trying(void);
+extern uint32_t ad_owned_heap_field_store(V*,size_t,const V*,uint32_t);
+extern void ad_owned_field_store(V*,size_t,const V*,uint32_t);
+extern void ad_owned_list_store(size_t,V*,const V*,uint32_t);
+extern void ad_owned_hook(uint64_t,void(*)(const V*));
+extern void ad_owned_hook_typed(uint64_t,void(*)(const V*),uint32_t);
+extern V *ad_owned_clone(const V*,size_t,uint32_t);
+extern void ad_owned_remove(uint64_t);
+extern void ad_owned_capture(uint64_t);
+extern void ad_owned_capture_value(const V*,uint32_t);
+extern void ad_owned_class_init(uint64_t,uint32_t);
+extern void ad_owned_contain(const V*,uint32_t);
+extern void ad_owned_class_hook(uint32_t,void (*)(const V*));
+extern void ad_owned_layout(uint32_t,const uint32_t*,size_t);
+extern void ad_owned_return_typed(size_t,const V*,uint32_t);
+extern void ad_owned_finish(size_t,const V*,uint32_t);
+extern void ad_owned_return(size_t,const V*);
+extern size_t ad_owned_enter(void);
+extern void ad_owned_leave(size_t);
 extern void ad_gc_enter(const V*,size_t);
 extern void ad_gc_leave(void);
 extern void ad_gc_collect(void);
@@ -85,6 +103,16 @@ pub fn emit_with_packages(
     entry: &str,
     assets: &HashMap<String, Vec<u8>>,
 ) -> Result<String, String> {
+    emit_with_scopes(program, entry, assets, false)
+}
+
+/// Requires successful aom::scopes::validate before ownership is enabled.
+pub fn emit_with_scopes(
+    program: &Program,
+    entry: &str,
+    assets: &HashMap<String, Vec<u8>>,
+    ownership: bool,
+) -> Result<String, String> {
     let entry = program
         .functions
         .iter()
@@ -92,6 +120,16 @@ pub fn emit_with_packages(
         .ok_or_else(|| format!("missing entry function '{entry}'"))?;
     let mut generator = Generator {
         program,
+        ownership,
+        cloning_rvalue: false,
+        replaceable_lists: std::collections::HashSet::new(),
+        independent_field_owners: std::collections::HashSet::new(),
+        borrowed_class_roots: std::collections::HashSet::new(),
+        try_promotions: HashMap::new(),
+        branch_promotions: HashMap::new(),
+        owned_loops: Vec::new(),
+        exclusive_calls: adamantium_semantics::mature::aom::ExclusiveCalls::default(),
+        shared_calls: adamantium_semantics::mature::aom::SharedCalls::infer(program),
         assets,
         text: String::new(),
         strings: Vec::new(),
@@ -104,7 +142,34 @@ pub fn emit_with_packages(
         types: Vec::new(),
     };
     let mut functions = String::new();
+    let mut drops = String::new();
+    if ownership {
+        for (id, class) in program.classes.iter().enumerate() {
+            if let Some(hook) = &class.remove_hook {
+                let function = program
+                    .functions
+                    .iter()
+                    .position(|f| f.name == *hook)
+                    .expect("resolved removal hook");
+                writeln!(drops, "static void drop{id}(const V *v) {{ V args[1]={{*v}}; (void)f{function}(args); }}").unwrap();
+            }
+        }
+    }
     for (index, function) in program.functions.iter().enumerate() {
+        generator.exclusive_calls = adamantium_semantics::mature::aom::ExclusiveCalls::infer(
+            function,
+            &generator.shared_calls,
+        );
+        generator.branch_promotions =
+            adamantium_semantics::mature::aom::scopes::branch_promotions(function);
+        generator.try_promotions =
+            adamantium_semantics::mature::aom::scopes::try_promotions(function);
+        generator.borrowed_class_roots =
+            adamantium_semantics::mature::aom::borrowed_class_roots(function);
+        generator.independent_field_owners =
+            adamantium_semantics::mature::aom::independent_field_owners(function);
+        generator.replaceable_lists =
+            adamantium_semantics::mature::aom::replaceable_lists(function);
         generator.next = function.types.len();
         generator.max_slot = generator.next;
         generator.types.clone_from(&function.types);
@@ -114,7 +179,29 @@ pub fn emit_with_packages(
         }
         generator.statements(&function.instructions, function)?;
         let count = generator.max_slot.max(1);
-        writeln!(functions, "static V f{index}(const V *args) {{\n V s[{count}] = {{0}};\n ad_gc_enter(s,{count});\n{}\n goto returned;\nfailed:;\n if (!ad_is_trying()) ad_exit(2);\nreturned:;\n ad_gc_leave();\n return {};\n}}", generator.text,
+        let enter = if ownership {
+            "size_t owner=ad_owned_enter();".into()
+        } else {
+            format!("ad_gc_enter(s,{count});")
+        };
+        let mut leave = String::new();
+        if ownership {
+            if let Some(result) = function.result.filter(|&slot| {
+                adamantium_semantics::mature::aom::scopes::heap(function.types[slot])
+            }) {
+                write!(
+                    leave,
+                    "ad_owned_finish(owner,&s[{result}],{});",
+                    function.types[result].id()
+                )
+                .unwrap();
+            } else {
+                leave.push_str("ad_owned_finish(owner,0,0);");
+            }
+        } else {
+            leave.push_str("ad_gc_leave();");
+        }
+        writeln!(functions, "static V f{index}(const V *args) {{\n V s[{count}] = {{0}};\n {enter}\n{}\n goto returned;\nfailed:;\n if (!ad_is_trying()) ad_exit(2);\nreturned:;\n {leave}\n return {};\n}}", generator.text,
             function.result.map_or("(V){0}".into(), |s| format!("s[{s}]"))).unwrap();
     }
     let main = &program.functions[entry];
@@ -149,15 +236,59 @@ pub fn emit_with_packages(
         )
         .unwrap();
     }
+    text.push_str(&drops);
     text.push_str(&functions);
     // Specs are initialized at entry, where pointer-to-integer conversions are
     // valid C expressions rather than implementation-specific static constants.
-    writeln!(text, "int main(int argc, char **argv) {{\n Spec specs[{}] = {{{}}};\n V args[{}] = {{0}};\n if(ad_parse_arguments((size_t)argc,(const char*const*)argv,specs,{},args)) ad_exit(2);\n f{entry}(args);\n ad_exit(0);\n}}", main.parameters.max(1), if specs.is_empty() { "{0}".into() } else { specs.join(",") }, main.parameters.max(1), main.parameters).unwrap();
-    Ok(text)
+    let main_enter = if ownership {
+        let mut enter = String::from("size_t owner=ad_owned_enter();");
+        for (id, class) in program.classes.iter().enumerate() {
+            if class.remove_hook.is_some() {
+                write!(enter, "ad_owned_class_hook({id},drop{id});").unwrap();
+            }
+            let ids = class
+                .fields
+                .iter()
+                .map(|field| field.ty.id().to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            write!(
+                enter,
+                "ad_owned_layout({id},(const uint32_t[]){{{}}},{});",
+                if ids.is_empty() { "0" } else { &ids },
+                class.fields.len()
+            )
+            .unwrap();
+        }
+        enter
+    } else {
+        String::new()
+    };
+    let main_leave = if ownership {
+        "ad_owned_leave(owner);"
+    } else {
+        ""
+    };
+    writeln!(text, "int main(int argc, char **argv) {{\n {main_enter}\n Spec specs[{}] = {{{}}};\n V args[{}] = {{0}};\n if(ad_parse_arguments((size_t)argc,(const char*const*)argv,specs,{},args)) ad_exit(2);\n f{entry}(args);\n {main_leave}\n ad_exit(0);\n}}", main.parameters.max(1), if specs.is_empty() { "{0}".into() } else { specs.join(",") }, main.parameters.max(1), main.parameters).unwrap();
+    Ok(if ownership {
+        text.replace("ad_exit", "ad_owned_exit")
+    } else {
+        text
+    })
 }
 
 struct Generator<'a> {
+    ownership: bool,
+    cloning_rvalue: bool,
+    replaceable_lists: std::collections::HashSet<usize>,
+    independent_field_owners: std::collections::HashSet<usize>,
+    borrowed_class_roots: std::collections::HashSet<usize>,
+    try_promotions: HashMap<usize, Vec<usize>>,
+    branch_promotions: HashMap<usize, Vec<usize>>,
+    owned_loops: Vec<Option<String>>,
+    exclusive_calls: adamantium_semantics::mature::aom::ExclusiveCalls,
     program: &'a Program,
+    shared_calls: adamantium_semantics::mature::aom::SharedCalls,
     assets: &'a HashMap<String, Vec<u8>>,
     text: String,
     strings: Vec<Vec<u8>>,
@@ -171,8 +302,62 @@ struct Generator<'a> {
 }
 
 impl Generator<'_> {
+    fn store_owned(&mut self, slot: usize, incoming: usize) {
+        if self.ownership && self.replaceable_lists.contains(&slot) {
+            self.line(format!(
+                "ad_owned_list_store(owner,&s[{slot}],&s[{incoming}],{});",
+                self.types[slot].id()
+            ));
+        } else {
+            self.line(format!("s[{slot}]=s[{incoming}];"));
+        }
+    }
+    fn owned_block(&mut self, body: &[Statement], function: &Function) -> Result<(), String> {
+        let owner = self.owned_enter();
+        self.statements(body, function)?;
+        if let Some(owner) = &owner {
+            for slot in self
+                .branch_promotions
+                .get(&(body.as_ptr() as usize))
+                .cloned()
+                .unwrap_or_default()
+            {
+                self.line(format!(
+                    "ad_owned_return_typed({owner},&s[{slot}],{});",
+                    self.types[slot].id()
+                ));
+            }
+        }
+        self.owned_leave_checked(owner.as_deref());
+        Ok(())
+    }
+    fn owned_enter(&mut self) -> Option<String> {
+        if !self.ownership {
+            return None;
+        }
+        let name = format!("owner{}", self.symbol());
+        self.line(format!("size_t {name}=ad_owned_enter();"));
+        Some(name)
+    }
+    fn owned_leave_checked(&mut self, marker: Option<&str>) {
+        self.owned_leave(marker);
+        if marker.is_some() {
+            self.check("ad_has_error()");
+        }
+    }
+    fn owned_leave(&mut self, marker: Option<&str>) {
+        if let Some(marker) = marker {
+            self.line(format!("ad_owned_leave({marker});"));
+        }
+    }
+
     fn line(&mut self, text: impl AsRef<str>) {
-        writeln!(self.text, " {}", text.as_ref()).unwrap();
+        let line = text.as_ref();
+        if self.ownership {
+            writeln!(self.text, " {}", line.replace("ad_gc_collect();", "")).unwrap();
+        } else {
+            writeln!(self.text, " {line}").unwrap();
+        }
     }
     fn symbol(&mut self) -> usize {
         let n = self.next_symbol;
@@ -259,6 +444,18 @@ impl Generator<'_> {
         arguments: &[Expression],
         receiver: Option<usize>,
     ) -> Result<usize, String> {
+        if self.ownership
+            && self
+                .program
+                .classes
+                .iter()
+                .any(|class| class.remove_hook.as_deref() == Some(name))
+            && let Some(receiver) = receiver
+        {
+            self.line(format!("ad_owned_remove(s[{receiver}].lo);"));
+            self.check("ad_has_error()");
+            return Ok(self.save("(V){0}"));
+        }
         if name.starts_with("$async.") {
             let mut slots = Vec::new();
             for argument in arguments {
@@ -279,7 +476,10 @@ impl Generator<'_> {
             let image = if let Some(image) = &self.async_image {
                 image.clone()
             } else {
-                let bytes = self.program.async_image();
+                let bytes = adamantium_semantics::mature::aom::scopes::worker_image(
+                    self.program,
+                    self.ownership,
+                );
                 let image = self.string(&bytes);
                 self.async_image = Some(image.clone());
                 image
@@ -309,9 +509,25 @@ impl Generator<'_> {
             return Ok(output);
         }
         let mut slots = receiver.into_iter().collect::<Vec<_>>();
-        for argument in arguments {
+        for (index, argument) in arguments.iter().enumerate() {
             let slot = self.expression(argument)?;
-            slots.push(self.clone_value(slot, argument.ty));
+            let slot = if receiver.is_none()
+                && (self.shared_calls.borrows(name, arguments, index)
+                    || self.exclusive_calls.borrows(argument))
+            {
+                slot
+            } else {
+                self.clone_expression(slot, argument)
+            };
+            slots.push(slot);
+            if self.ownership
+                && receiver.is_none()
+                && adamantium_semantics::mature::aom::independent_list(argument.ty)
+                && self.exclusive_calls.borrows(argument)
+                && let Kind::Variable(source) = argument.kind
+            {
+                self.line(format!("s[{source}]=(V){{0,0}};"));
+            }
         }
         if let Some(package) = self.program.package_functions.get(name) {
             let n = self.symbol();
@@ -331,6 +547,16 @@ impl Generator<'_> {
         } else {
             self.call(name, &slots)
         }
+    }
+    fn clone_expression(&mut self, source: usize, value: &Expression) -> usize {
+        let previous = self.cloning_rvalue;
+        self.cloning_rvalue = matches!(
+            value.kind,
+            Kind::Construct(..) | Kind::List(..) | Kind::MethodCall(..)
+        ) || matches!(&value.kind, Kind::Call(name, _) if !name.starts_with('$') || name == "$async.await" || name == "$async.receive");
+        let result = self.clone_value(source, value.ty);
+        self.cloning_rvalue = previous;
+        result
     }
     fn clone_value(&mut self, source: usize, ty: Type) -> usize {
         match ty {
@@ -360,10 +586,20 @@ impl Generator<'_> {
                     0,
                 )
             }
-            Type::Class(id) => self.save(format!(
-                "(V){{(uint64_t)(uintptr_t)ad_object_clone(fields(s[{source}]),{}),0}}",
-                self.program.class_sizes[id as usize]
-            )),
+            Type::Class(id) => {
+                let count = self.program.class_sizes[id as usize];
+                if self.ownership {
+                    self.save(format!(
+                        "(V){{(uint64_t)(uintptr_t)ad_owned_clone(fields(s[{source}]),{},{}),0}}",
+                        count,
+                        u8::from(self.cloning_rvalue)
+                    ))
+                } else {
+                    self.save(format!(
+                        "(V){{(uint64_t)(uintptr_t)ad_object_clone(fields(s[{source}]),{count}),0}}"
+                    ))
+                }
+            }
             Type::List(inner) => {
                 let copy=self.save(format!("(V){{(uint64_t)(uintptr_t)ad_object_clone(fields(s[{source}]),s[{source}].hi),s[{source}].hi}}"));
                 let inner = Type::from_id(inner).expect("checked list type");
@@ -373,6 +609,9 @@ impl Generator<'_> {
                     let element = self.save(format!("fields(s[{copy}])[i{n}]"));
                     let cloned = self.clone_value(element, inner);
                     self.line(format!("fields(s[{copy}])[i{n}]=s[{cloned}]; }}"));
+                }
+                if self.ownership {
+                    self.line(format!("ad_owned_contain(&s[{copy}],{});", ty.id()));
                 }
                 copy
             }
@@ -416,15 +655,19 @@ impl Generator<'_> {
                 let s = self.expression(object)?;
                 self.save(format!("fields(s[{s}])[{i}]"))
             }
-            Kind::Construct(_, values, constructor) => {
+            Kind::Construct(id, values, constructor) => {
                 let mut slots = Vec::new();
                 for value in values {
                     let s = self.expression(value)?;
-                    slots.push(self.clone_value(s, value.ty));
+                    slots.push(self.clone_expression(s, value));
                 }
                 let object = self.save(format!(
                     "(V){{(uint64_t)(uintptr_t)ad_object_new({}),0}}",
-                    values.len()
+                    if self.ownership {
+                        values.len().max(1)
+                    } else {
+                        values.len()
+                    }
                 ));
                 for (i, s) in slots.iter().enumerate() {
                     self.line(format!("fields(s[{object}])[{i}]=s[{s}];"));
@@ -432,13 +675,21 @@ impl Generator<'_> {
                 if let Some(constructor) = constructor {
                     self.call(constructor, &[object])?;
                 }
+                if self.ownership && self.program.classes[*id as usize].remove_hook.is_some() {
+                    self.line(format!(
+                        "ad_owned_hook_typed(s[{object}].lo,drop{id},{id});"
+                    ));
+                }
+                if self.ownership && self.program.classes[*id as usize].remove_hook.is_none() {
+                    self.line(format!("ad_owned_class_init(s[{object}].lo,{id});"));
+                }
                 object
             }
             Kind::List(values) => {
                 let mut slots = Vec::new();
                 for v in values {
                     let s = self.expression(v)?;
-                    slots.push(self.clone_value(s, v.ty));
+                    slots.push(self.clone_expression(s, v));
                 }
                 let list = self.save(format!(
                     "(V){{(uint64_t)(uintptr_t)ad_object_new({}),{}}}",
@@ -447,6 +698,9 @@ impl Generator<'_> {
                 ));
                 for (i, s) in slots.iter().enumerate() {
                     self.line(format!("fields(s[{list}])[{i}]=s[{s}];"));
+                }
+                if self.ownership {
+                    self.line(format!("ad_owned_contain(&s[{list}],{});", expr.ty.id()));
                 }
                 list
             }
@@ -549,6 +803,8 @@ impl Generator<'_> {
                 let failed = self.label();
                 let done = self.label();
                 let result = self.save("(V){0}");
+                let cleanup_start = self.next;
+                let owner = self.owned_enter();
                 self.line("ad_try_begin();");
                 self.errors.push(failed.clone());
                 // A try body cannot return a value through the enclosing function.
@@ -563,8 +819,24 @@ impl Generator<'_> {
                 self.statements(body, &context)?;
                 self.errors.pop();
                 self.line(format!(
-                    "goto {done}; {failed}:; {done}:; ad_try_end(&s[{result}]);"
+                    "goto {done}; {failed}:; {done}:; memset(&s[{cleanup_start}],0,{}*sizeof(V));",
+                    self.max_slot - cleanup_start
                 ));
+                if let Some(owner) = &owner {
+                    for slot in self
+                        .try_promotions
+                        .get(&(expr as *const Expression as usize))
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        self.line(format!(
+                            "ad_owned_return_typed({owner},&s[{slot}],{});",
+                            self.types[slot].id()
+                        ));
+                    }
+                }
+                self.owned_leave(owner.as_deref());
+                self.line(format!("ad_try_end(&s[{result}]);"));
                 result
             }
         })
@@ -589,14 +861,32 @@ impl Generator<'_> {
                 Statement::Noop => (),
                 Statement::Assign(slot, v) => {
                     let s = self.expression(v)?;
-                    let s = self.clone_value(s, v.ty);
-                    self.line(format!("s[{slot}]=s[{s}];"));
+                    let s = self.clone_expression(s, v);
+                    self.store_owned(*slot, s);
                 }
-                Statement::Disconnect(dst, src) => self.line(format!("s[{dst}]=s[{src}];")),
+                Statement::Disconnect(dst, src) => {
+                    self.line(format!("s[{dst}]=s[{src}];"));
+                    if self.ownership {
+                        self.line(format!("ad_owned_capture_value(&s[{src}],{});", function.types[*src].id()));
+                    }
+                }
+                Statement::Move(dst, src) => {
+                    self.store_owned(*dst, *src);
+                    self.line(format!("s[{src}]=(V){{0}};"));
+                }
+                Statement::Release(slot) => {
+                    let zero = self.save("(V){0}");
+                    self.store_owned(*slot, zero);
+                }
                 Statement::Remove(object, hook) => {
-                    if let Some(hook) = hook {
+                    if let Some(hook) = hook.as_deref().filter(|_| !(self.ownership && matches!(object.kind, Kind::Variable(slot) if self.borrowed_class_roots.contains(&slot)))) {
                         let s = self.expression(object)?;
-                        self.call(hook, &[s])?;
+                        if self.ownership {
+                            self.line(format!("ad_owned_remove(s[{s}].lo);"));
+                            self.check("ad_has_error()");
+                        } else {
+                            self.call(hook, &[s])?;
+                        }
                     }
                 }
                 Statement::Clamp(slot, lo, hi) => {
@@ -650,28 +940,46 @@ impl Generator<'_> {
                 }
                 Statement::Return => self.line("goto returned;"),
                 Statement::SetField(object, i, value, hook) => {
+                    let independent = adamantium_semantics::mature::aom::independent_list(value.ty)
+                        && matches!(object.kind, Kind::Variable(slot) if self.independent_field_owners.contains(&slot));
                     let object = self.expression(object)?;
                     let s = self.expression(value)?;
-                    let s = self.clone_value(s, value.ty);
-                    self.line(format!("fields(s[{object}])[{i}]=s[{s}];"));
+                    let s = self.clone_expression(s, value);
+                    if self.ownership && independent {
+                        self.line(format!(
+                            "ad_owned_field_store(fields(s[{object}]),{i},&s[{s}],{});",
+                            value.ty.id()
+                        ));
+                    } else if self.ownership
+                        && adamantium_semantics::mature::aom::scopes::heap(value.ty)
+                    {
+                        self.check(format!("ad_owned_heap_field_store(fields(s[{object}]),{i},&s[{s}],{})", value.ty.id()));
+                    } else {
+                        self.line(format!("fields(s[{object}])[{i}]=s[{s}];"));
+                    }
                     if let Some(hook) = hook {
                         self.call(hook, &[object])?;
                     }
                 }
                 Statement::SetIndex(list, index, value, line) => {
+                    let independent = adamantium_semantics::mature::aom::independent_element_base(list, &self.replaceable_lists, &self.independent_field_owners);
                     let list = self.expression(list)?;
                     let index = self.expression(index)?;
                     let s = self.expression(value)?;
-                    let s = self.clone_value(s, value.ty);
+                    let s = self.clone_expression(s, value);
                     self.bounds(list, index, *line);
-                    self.line(format!("fields(s[{list}])[s[{index}].lo]=s[{s}];"));
+                    if self.ownership && independent && adamantium_semantics::mature::aom::scopes::heap(value.ty) {
+                        self.line(format!("ad_owned_field_store(fields(s[{list}]),s[{index}].lo,&s[{s}],{});", value.ty.id()));
+                    } else if self.ownership && adamantium_semantics::mature::aom::scopes::heap(value.ty) {
+                        self.check(format!("ad_owned_heap_field_store(fields(s[{list}]),s[{index}].lo,&s[{s}],{})", value.ty.id()));
+                    } else { self.line(format!("fields(s[{list}])[s[{index}].lo]=s[{s}];")); }
                 }
                 Statement::If(condition, yes, no) => {
                     let s = self.expression(condition)?;
                     self.line(format!("if(s[{s}].lo) {{"));
-                    self.statements(yes, function)?;
+                    self.owned_block(yes, function)?;
                     self.line("} else {");
-                    self.statements(no, function)?;
+                    self.owned_block(no, function)?;
                     self.line("}");
                 }
                 Statement::While(condition, body) | Statement::Until(condition, body) => {
@@ -679,7 +987,9 @@ impl Generator<'_> {
                     let end = self.label();
                     self.loops.push((start.clone(), end.clone()));
                     self.line(format!("{start}:; ad_gc_collect();"));
+                    let condition_owner = self.owned_enter();
                     let s = self.expression(condition)?;
+                    self.owned_leave_checked(condition_owner.as_deref());
                     self.line(format!(
                         "if({}s[{s}].lo) goto {end};",
                         if matches!(statement, Statement::While(..)) {
@@ -688,7 +998,11 @@ impl Generator<'_> {
                             ""
                         }
                     ));
+                    let owner = self.owned_enter();
+                    self.owned_loops.push(owner.clone());
                     self.statements(body, function)?;
+                    self.owned_leave_checked(owner.as_deref());
+                    self.owned_loops.pop();
                     self.line(format!("goto {start}; {end}:;"));
                     self.loops.pop();
                 }
@@ -697,7 +1011,11 @@ impl Generator<'_> {
                     let end = self.label();
                     self.loops.push((start.clone(), end.clone()));
                     self.line(format!("{start}:; ad_gc_collect();"));
+                    let owner = self.owned_enter();
+                    self.owned_loops.push(owner.clone());
                     self.statements(body, function)?;
+                    self.owned_leave_checked(owner.as_deref());
+                    self.owned_loops.pop();
                     self.line(format!("goto {start}; {end}:;"));
                     self.loops.pop();
                 }
@@ -719,7 +1037,11 @@ impl Generator<'_> {
                         0,
                     );
                     self.line(format!("if(!s[{r}].lo) goto {done};"));
+                    let owner = self.owned_enter();
+                    self.owned_loops.push(owner.clone());
                     self.statements(body, function)?;
+                    self.owned_leave_checked(owner.as_deref());
+                    self.owned_loops.pop();
                     self.line(format!("{increment}:;"));
                     if inclusive {
                         let r = self.evaluate(12, start.ty, start.ty, &[*slot, limit], 0);
@@ -741,10 +1063,14 @@ impl Generator<'_> {
                     let done = self.label();
                     self.loops.push((increment.clone(), done.clone()));
                     self.line(format!("{condition}:; ad_gc_collect(); if(s[{index}].lo>=s[{list}].hi) goto {done};"));
+                    let owner = self.owned_enter();
+                    self.owned_loops.push(owner.clone());
                     let s = self.save(format!("fields(s[{list}])[s[{index}].lo]"));
                     let s = self.clone_value(s, Type::from_id(inner).expect("checked list type"));
                     self.line(format!("s[{slot}]=s[{s}];"));
                     self.statements(body, function)?;
+                    self.owned_leave_checked(owner.as_deref());
+                    self.owned_loops.pop();
                     self.line(format!(
                         "{increment}:; ++s[{index}].lo; goto {condition}; {done}:;"
                     ));
@@ -758,15 +1084,17 @@ impl Generator<'_> {
                         let p = self.expression(pattern)?;
                         let r = self.evaluate(7, value.ty, value.ty, &[s, p], 0);
                         self.line(format!("if(!s[{r}].lo) goto {next};"));
-                        self.statements(body, function)?;
+                        self.owned_block(body, function)?;
                         self.line(format!("goto {done}; {next}:;"));
                     }
                     if let Some(body) = fallback {
-                        self.statements(body, function)?;
+                        self.owned_block(body, function)?;
                     }
                     self.line(format!("{done}:;"));
                 }
                 Statement::Break | Statement::Continue => {
+                    let owner = self.owned_loops.last().cloned().flatten();
+                    self.owned_leave_checked(owner.as_deref());
                     let labels = self.loops.last().ok_or("loop control outside loop")?;
                     self.line(format!(
                         "goto {};",

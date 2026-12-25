@@ -222,6 +222,8 @@ fn inline_safe_statement(statement: &Instruction) -> bool {
         Instruction::Return => true,
         Instruction::Assign(..)
         | Instruction::Disconnect(..)
+        | Instruction::Move(..)
+        | Instruction::Release(_)
         | Instruction::Remove(..)
         | Instruction::Clamp(..)
         | Instruction::SetField(..)
@@ -257,16 +259,43 @@ fn remove_unused_locals(function: &mut Function) {
         .collect();
 }
 
+// A folded branch must retain its reclamation boundary when it can create
+// class/collection/resource values; destructor timing is observable.
+fn lifecycle_scope(body: &[Instruction]) -> bool {
+    fn owned(ty: Type) -> bool {
+        match ty {
+            Type::Class(_) | Type::List(_) | Type::Task(_) | Type::Actor(_) | Type::Channel(_) => {
+                true
+            }
+            Type::Optional(inner) => Type::from_id(inner).is_some_and(owned),
+            _ => false,
+        }
+    }
+    struct Scope(bool);
+    impl Visitor for Scope {
+        fn expression(&mut self, e: &Expression) {
+            self.0 |= owned(e.ty);
+        }
+    }
+    let mut scope = Scope(false);
+    visit_block(body, &mut scope);
+    scope.0
+}
+
 fn optimize_block(block: &mut Vec<Instruction>, constants: &mut HashMap<usize, (Type, Value)>) {
     let mut output = Vec::with_capacity(block.len());
     for mut statement in std::mem::take(block) {
         optimize_statement(&mut statement, constants);
         match statement {
             Instruction::Noop => {}
-            Instruction::If(condition, yes, _no) if boolean(&condition) == Some(true) => {
+            Instruction::If(condition, yes, _no)
+                if boolean(&condition) == Some(true) && !lifecycle_scope(&yes) =>
+            {
                 output.extend(yes)
             }
-            Instruction::If(condition, _yes, no) if boolean(&condition) == Some(false) => {
+            Instruction::If(condition, _yes, no)
+                if boolean(&condition) == Some(false) && !lifecycle_scope(&no) =>
+            {
                 output.extend(no)
             }
             Instruction::While(ref condition, _) if boolean(condition) == Some(false) => {}
@@ -310,7 +339,11 @@ fn optimize_statement(statement: &mut Instruction, constants: &mut HashMap<usize
                 constants.remove(slot);
             }
         }
-        Instruction::Disconnect(slot, _) => {
+        Instruction::Move(destination, source) => {
+            constants.remove(destination);
+            constants.remove(source);
+        }
+        Instruction::Disconnect(slot, _) | Instruction::Release(slot) => {
             constants.remove(slot);
         }
         Instruction::Remove(expression, _)
@@ -632,8 +665,8 @@ struct UsedSlots<'a>(&'a mut HashSet<usize>);
 impl Visitor for UsedSlots<'_> {
     fn statement(&mut self, statement: &Instruction) {
         match statement {
-            Instruction::Disconnect(a, b) => self.0.extend([*a, *b]),
-            Instruction::Clamp(slot, _, _) => {
+            Instruction::Disconnect(a, b) | Instruction::Move(a, b) => self.0.extend([*a, *b]),
+            Instruction::Release(slot) | Instruction::Clamp(slot, _, _) => {
                 self.0.insert(*slot);
             }
             _ => {}
@@ -668,6 +701,12 @@ fn remove_dead_functions(program: &mut Program, entry: &str) {
         .collect::<HashMap<_, _>>();
     let mut live = HashSet::new();
     let mut queue = VecDeque::from([entry.to_string()]);
+    queue.extend(
+        program
+            .classes
+            .iter()
+            .filter_map(|class| class.remove_hook.clone()),
+    );
     while let Some(name) = queue.pop_front() {
         if !live.insert(name.clone()) {
             continue;

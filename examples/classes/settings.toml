@@ -5,5 +5,8 @@ description="Class construction, fields and methods"
 authors=["Adamantium contributors"]
 
 [dev]
+# This example uses features outside the current ownership subset.
+garbage-collector = "normal"
 
 [release]
+garbage-collector = "normal"

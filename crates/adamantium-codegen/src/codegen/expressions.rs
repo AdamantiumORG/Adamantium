@@ -27,7 +27,9 @@ impl Generator {
                 self.evaluate_at(*op as u32, *key, *value, &slots, *line);
             }
             Kind::Try(instructions) => {
+                let owner = self.owned_enter();
                 let result = self.reserve(1);
+                let cleanup_start = self.next_slot;
                 let failed = self.label("try_failed");
                 let done = self.label("try_done");
                 self.emit("    call ad_try_begin");
@@ -42,9 +44,31 @@ impl Generator {
                 };
                 self.instructions(instructions, &context);
                 self.error_targets.pop();
+                self.emit(format!("    jmp {done}\n{failed}:\n{done}:"));
+                // Error jumps bypass statement cleanup. Release only this try's
+                // temporaries; enclosing expression roots precede cleanup_start.
+                let count = self.max_slot - cleanup_start;
+                if count != 0 {
+                    let clear = self.label("try_clear_temps");
+                    self.emit(format!("    lea rax, {}\n    mov r11, {count}\n{clear}:\n    mov qword [rax], 0\n    mov qword [rax + 8], 0\n    sub rax, 16\n    dec r11\n    jnz {clear}", memory(cleanup_start, 0)));
+                }
+                if let Some(owner) = owner {
+                    for slot in self
+                        .try_promotions
+                        .get(&(expr as *const Expression as usize))
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        self.load(owner);
+                        self.emit(format!(
+                            "    mov rcx, rax\n    lea rdx, {}\n    mov r8d, {}\n    call ad_owned_return_typed",
+                            memory(slot, 0), self.current_function_types[slot].id()
+                        ));
+                    }
+                }
+                self.owned_leave(owner);
                 self.emit(format!(
-                    "    lea rcx, {}\n    call ad_try_end\n    jmp {done}\n{failed}:\n    lea rcx, {}\n    call ad_try_end\n{done}:\n    mov rax, {}\n    mov rdx, {}",
-                    memory(result, 0),
+                    "    lea rcx, {}\n    call ad_try_end\n    mov rax, {}\n    mov rdx, {}",
                     memory(result, 0),
                     memory(result, 0),
                     memory(result, 8)
@@ -68,7 +92,7 @@ impl Generator {
                 let mut elements = Vec::new();
                 for value in values {
                     self.expression(value);
-                    self.clone_class(value.ty);
+                    self.clone_expression(value);
                     elements.push(self.save());
                 }
                 self.emit(format!(
@@ -88,6 +112,7 @@ impl Generator {
                 }
                 self.load(list);
                 self.emit(format!("    mov rdx, {}", values.len()));
+                self.contain_loaded(expr.ty);
                 self.next_slot = mark;
             }
             Kind::StringLength(value, line) => {

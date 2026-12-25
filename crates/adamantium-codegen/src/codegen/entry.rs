@@ -1,7 +1,7 @@
 use super::*;
 
-fn cli_entry(function: &Function, optimize: bool) -> String {
-    if optimize && function.parameters == 0 {
+fn cli_entry(function: &Function, optimize: bool, ownership: bool, layouts: &str) -> String {
+    if !ownership && optimize && function.parameters == 0 {
         return format!(
             "ad_cli_main:\n    sub rsp, 40\n    call ad_fun_{}\n    add rsp, 40\n    ret\n",
             function.name
@@ -9,9 +9,19 @@ fn cli_entry(function: &Function, optimize: bool) -> String {
     }
     let count = function.parameters;
     let output_size = count.max(1) * 16;
-    let frame = (output_size + 63) / 16 * 16;
+    let frame = (output_size + 63) / 16 * 16 + if ownership { 16 } else { 0 };
+    let owned_enter = if ownership {
+        format!(
+            "    mov [rbp - {argc}], rcx\n    mov [rbp - {argv}], rdx\n    call ad_owned_enter\n    mov [rbp - {owner}], rax\n{layouts}    mov rcx, [rbp - {argc}]\n    mov rdx, [rbp - {argv}]\n",
+            argc = output_size + 24,
+            argv = output_size + 32,
+            owner = output_size + 16
+        )
+    } else {
+        String::new()
+    };
     let mut text = format!(
-        "ad_cli_main:\n    push rbp\n    mov rbp, rsp\n    sub rsp, {frame}\n    lea r8, [rel ad_argument_specs]\n    mov r9d, {count}\n    lea rax, [rbp - {output_size}]\n    mov [rsp + 32], rax\n    call ad_parse_arguments\n    test eax, eax\n    jnz ad_exit_error\n"
+        "ad_cli_main:\n    push rbp\n    mov rbp, rsp\n    sub rsp, {frame}\n{owned_enter}    lea r8, [rel ad_argument_specs]\n    mov r9d, {count}\n    lea rax, [rbp - {output_size}]\n    mov [rsp + 32], rax\n    call ad_parse_arguments\n    test eax, eax\n    jnz ad_exit_error\n"
     );
     if count != 0 {
         text.push_str(&format!("    sub rsp, {}\n", count * 16));
@@ -29,12 +39,30 @@ fn cli_entry(function: &Function, optimize: bool) -> String {
     if count != 0 {
         text.push_str(&format!("    add rsp, {}\n", count * 16));
     }
+    if ownership {
+        text.push_str(&format!(
+            "    mov rcx, [rbp - {}]\n    call ad_owned_leave\n",
+            output_size + 16
+        ));
+    }
     text.push_str("    mov rsp, rbp\n    pop rbp\n    ret\n");
     text
 }
 
 pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String {
-    if optimize && let Some(assembly) = super::standalone_assembly(program, entry) {
+    assembly_entry_mode(program, entry, optimize, false)
+}
+
+/// Requires successful aom::scopes::validate on the source and typed program.
+pub fn assembly_entry_owned(program: &Program, entry: &str, optimize: bool) -> String {
+    assembly_entry_mode(program, entry, optimize, true)
+}
+
+fn assembly_entry_mode(program: &Program, entry: &str, optimize: bool, ownership: bool) -> String {
+    if !ownership
+        && optimize
+        && let Some(assembly) = super::standalone_assembly(program, entry)
+    {
         return assembly;
     }
     let runtime = if cfg!(target_os = "linux") {
@@ -46,8 +74,19 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
     };
     let runtime_length = runtime.len();
     let mut generator = Generator {
+        try_promotions: std::collections::HashMap::new(),
+        branch_promotions: std::collections::HashMap::new(),
         optimize,
-        async_image: program.async_image(),
+        ownership,
+        cloning_rvalue: false,
+        replaceable_lists: std::collections::HashSet::new(),
+        independent_field_owners: std::collections::HashSet::new(),
+        borrowed_class_roots: std::collections::HashSet::new(),
+        function_owner: None,
+        owned_loops: Vec::new(),
+        exclusive_calls: crate::typed::aom::ExclusiveCalls::default(),
+        shared_calls: crate::typed::aom::SharedCalls::infer(program),
+        async_image: crate::typed::aom::scopes::worker_image(program, ownership),
         text: runtime.into(),
         data: Vec::new(),
         next_slot: 0,
@@ -66,9 +105,40 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
         .iter()
         .find(|function| function.name == entry)
         .expect("checked entry function must exist");
-    generator.emit(cli_entry(main, optimize));
+    let mut layouts = String::new();
+    if ownership {
+        for (id, class) in program.classes.iter().enumerate() {
+            if class.remove_hook.is_some() {
+                layouts.push_str(&format!("    mov ecx, {id}\n    lea rdx, [rel ad_drop_{id}]\n    call ad_owned_class_hook\n"));
+            }
+            let data = generator.data.len();
+            let mut fields = class
+                .fields
+                .iter()
+                .flat_map(|field| field.ty.id().to_le_bytes())
+                .collect::<Vec<_>>();
+            if fields.is_empty() {
+                fields.push(0);
+            }
+            generator.data.push(fields);
+            layouts.push_str(&format!("    mov ecx, {id}\n    lea rdx, [rel ad_string_{data}]\n    mov r8d, {}\n    call ad_owned_layout\n", class.fields.len()));
+        }
+    }
+    generator.emit(cli_entry(main, optimize, ownership, &layouts));
     for function in &program.functions {
         generator.function(function);
+    }
+    if ownership {
+        for (id, class) in program.classes.iter().enumerate() {
+            if let Some(hook) = &class.remove_hook {
+                let receiver = if cfg!(target_os = "windows") {
+                    "rcx"
+                } else {
+                    "rdi"
+                };
+                generator.emit(format!("ad_drop_{id}:\n    push rbp\n    mov rbp, rsp\n    sub rsp, 48\n    mov rax, [{receiver}]\n    mov rdx, [{receiver} + 8]\n    mov [rsp], rax\n    mov [rsp + 8], rdx\n    call ad_fun_{hook}\n    mov rsp, rbp\n    pop rbp\n    ret"));
+            }
+        }
     }
     generator.emit(if cfg!(target_os = "macos") {
         "section .data"
@@ -89,10 +159,10 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
         }
         generator.text.push_str("    db 0\n");
     }
-    if !optimize || main.parameters != 0 {
+    if ownership || !optimize || main.parameters != 0 {
         generator.text.push_str("ad_argument_specs:\n");
     }
-    if !optimize && main.parameters == 0 {
+    if (ownership || !optimize) && main.parameters == 0 {
         generator.text.push_str("    dq 0\n");
     }
     for (index, (name, ty)) in main
@@ -122,6 +192,27 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
         let mut generated = generator.text.split_off(runtime_length);
         for (windows_name, linux_name) in [
             ("ad_exit", "ad_linux_exit"),
+            ("ad_owned_class_init", "ad_linux_owned_class_init"),
+            ("ad_owned_contain", "ad_linux_owned_contain"),
+            ("ad_owned_capture_value", "ad_linux_owned_capture_value"),
+            ("ad_owned_capture", "ad_linux_owned_capture"),
+            (
+                "ad_owned_heap_field_store",
+                "ad_linux_owned_heap_field_store",
+            ),
+            ("ad_owned_field_store", "ad_linux_owned_field_store"),
+            ("ad_owned_list_store", "ad_linux_owned_list_store"),
+            ("ad_owned_hook_typed", "ad_linux_owned_hook_typed"),
+            ("ad_owned_hook", "ad_linux_owned_hook"),
+            ("ad_owned_clone", "ad_linux_owned_clone"),
+            ("ad_owned_remove", "ad_linux_owned_remove"),
+            ("ad_owned_layout", "ad_linux_owned_layout"),
+            ("ad_owned_class_hook", "ad_linux_owned_class_hook"),
+            ("ad_owned_return_typed", "ad_linux_owned_return_typed"),
+            ("ad_owned_finish", "ad_linux_owned_finish"),
+            ("ad_owned_return", "ad_linux_owned_return"),
+            ("ad_owned_enter", "ad_linux_owned_enter"),
+            ("ad_owned_leave", "ad_linux_owned_leave"),
             ("ad_gc_enter", "ad_linux_gc_enter"),
             ("ad_gc_leave", "ad_linux_gc_leave"),
             ("ad_gc_collect", "ad_linux_gc_collect"),
@@ -152,9 +243,59 @@ pub fn assembly_entry(program: &Program, entry: &str, optimize: bool) -> String 
         generator.text = super::runtime_selection::select(runtime, &generated);
         generator.text.push_str(&generated);
     }
-    if optimize {
+    let output = if optimize {
         super::assembly::optimize(generator.text)
     } else {
         generator.text
+    };
+    if ownership {
+        output.replace("ad_exit", "ad_owned_exit")
+    } else {
+        output
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod ownership_abi_tests {
+    use super::*;
+
+    #[test]
+    fn generated_ownership_calls_use_the_platform_adapters() {
+        let source = "class C(pub data:List[int]) {} class D(pub n:int) { fun __remove__() { print.newline(self.n); } } fun main() { var c=C(data=List[1]); var d=D(n=2); var x=List[1]; for i in 0..2 { x=List[i]; } print.newline(c.data); print.newline(x); }";
+        let mut program = crate::typed::check(&crate::syntax::parse(source).unwrap()).unwrap();
+        let main = program
+            .functions
+            .iter_mut()
+            .find(|f| f.name == "main")
+            .unwrap();
+        let class = main
+            .types
+            .iter()
+            .position(|ty| *ty == Type::Class(0))
+            .unwrap();
+        let alias = main.types.len();
+        main.types.push(Type::Class(0));
+        main.instructions
+            .insert(1, Instruction::Disconnect(alias, class));
+        for optimize in [false, true] {
+            let assembly = assembly_entry_owned(&program, "main", optimize);
+            let generated = assembly.split_once("ad_cli_main:").unwrap().1;
+            for line in generated.lines() {
+                assert!(
+                    !line.trim_start().starts_with("call ad_owned_"),
+                    "unadapted ownership ABI call: {line}"
+                );
+            }
+            for symbol in [
+                "ad_linux_owned_contain",
+                "ad_linux_owned_class_init",
+                "ad_linux_owned_capture_value",
+            ] {
+                assert!(
+                    generated.contains(&format!("call {symbol}")),
+                    "missing {symbol}"
+                );
+            }
+        }
     }
 }

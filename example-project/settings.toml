@@ -5,5 +5,8 @@ description = "A runnable example of every currently supported Adamantium featur
 authors = ["Adamantium Developers"]
 
 [dev]
+# Lifecycle hooks and offsets require a compatibility mode for now.
+garbage-collector = "normal"
 
 [release]
+garbage-collector = "normal"

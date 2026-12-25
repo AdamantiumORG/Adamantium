@@ -1075,6 +1075,11 @@ impl Project {
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(root.join("code")).unwrap();
+        fs::write(
+            root.join("Adamantium.toml"),
+            "[profile.dev]\ngarbage-collector='none'\n",
+        )
+        .unwrap();
         fs::write(root.join("code/main.ad"), source).unwrap();
         fs::write(root.join("project.toml"), "name = \"NativeTest\"\nversion = \"1.0.0\"\ndescription = \"Native regression test\"\nauthors = []\n").unwrap();
         fs::write(root.join("requirement.toml"), "[packages]\n").unwrap();

@@ -900,7 +900,7 @@ impl Parser<'_> {
             return Err(position.error("expected a type name"));
         };
         if matches!(name.as_str(), "List" | "Optional")
-            || (matches!(name.as_str(), "Task" | "Channel" | "Actor")
+            || (matches!(name.as_str(), "Task" | "Channel" | "Actor" | "offset")
                 && self.peek() == &Token::Symbol('['))
         {
             self.symbol('[')?;
@@ -911,6 +911,11 @@ impl Parser<'_> {
             }
             return Ok(if name == "List" {
                 Type::List(element.id())
+            } else if name == "offset" {
+                if matches!(element, Type::Offset(_)) {
+                    return Err(position.error("offsets of offsets are not supported"));
+                }
+                Type::Offset(element.id())
             } else if name == "Actor" {
                 let Type::Class(id) = element else {
                     return Err(position.error("Actor requires an asyncclass type"));
@@ -1753,8 +1758,40 @@ impl Parser<'_> {
                             return Err(position.error("__change__ cannot modify self recursively"));
                         }
                         self.writable_variable(&name, position)?;
-                        self.symbol('=')?;
-                        Statement::SetField(Expr::Variable(slot), member, self.expression(0)?)
+                        let mut object = Expr::Variable(slot);
+                        let mut field = member;
+                        let mut field_position = member_position;
+                        while self.take(Token::Symbol('.')) {
+                            object = Expr::Field(Box::new(object), field, field_position);
+                            field_position = self.position();
+                            field = self.name()?;
+                        }
+                        if self.peek() == &Token::Symbol('[') {
+                            let mut target = Expr::Field(Box::new(object), field, field_position);
+                            let mut indexes = Vec::new();
+                            while self.take(Token::Symbol('[')) {
+                                let index_position = self.position();
+                                indexes.push((self.expression(0)?, index_position));
+                                self.symbol(']')?;
+                            }
+                            self.symbol('=')?;
+                            let (index, _) = indexes.pop().expect("at least one field List index");
+                            for (parent_index, index_position) in indexes {
+                                target = Expr::Index(
+                                    Box::new(target),
+                                    Box::new(parent_index),
+                                    index_position,
+                                );
+                            }
+                            Statement::SetIndex(target, index, self.expression(0)?, position)
+                        } else {
+                            self.symbol('=')?;
+                            Statement::SetField(
+                                Expr::Spanned(Box::new(object), position),
+                                field,
+                                self.expression(0)?,
+                            )
+                        }
                     }
                 } else {
                     self.reject_access()?;

@@ -149,3 +149,57 @@ Literal and enum match arms accept `pattern if boolean_expression => { ... }`.
 The matched expression is evaluated once; guards run only after pattern equality
 and false guards fall through. Guarded arms never establish exhaustiveness.
 Wildcard guards and binding/structural patterns remain unsupported.
+
+## Inferred ownership implementation
+
+The compiler may replace unobservable Class/List copies with inferred transfers,
+shared access to proven read-only functions, or exclusive access to mutating
+functions when the original caller value is dead and unaliased. No ownership, borrow, or lifetime
+annotations are required. Mutating function arguments retain ordinary value
+semantics. The current [AOM subset](../MEMORY_SAFETY.md#automatic-ownership-management-foundational-subset)
+does not establish deterministic destruction or GC-free memory safety.
+
+Omitting `garbage-collector` selects the checked `ownership` nontracing
+allocation-scope subset; explicitly selecting `"ownership"` is equivalent.
+Traditional GC requires explicit `"normal"`, and explicit `"none"` preserves
+its existing retention behavior. It preserves value semantics and requires
+no ownership syntax. Scope exits destroy actual backing allocations; local
+root release alone is not destruction. Heap function results transfer to their caller without additional copying.
+Outer heap variables assigned inside try bodies survive successful and failed
+catch cleanup. Async operations retain isolated snapshot semantics. Synchronous `__remove__` runs automatically at allocation-region cleanup, once
+per initialized owned object. Independent scalar List trees support loop-carried
+replacement and fresh unshared local-class fields. Non-repeated synchronous stores of other heap fields extend incoming ownership
+and retain old storage for aliases. Unproved repeated/shared heap writes,
+repeated shared native List-element replacement, other escaping native loop
+graphs, heap offsets, and
+unverified native operations remain compile errors in that mode, while
+compatibility modes retain their existing behavior. See the
+[scope contract](../MEMORY_SAFETY.md#deterministic-allocation-scopes-default-subset).
+
+The explicit type spelling `offset[T]` supports scalar reference parameters and
+results in ordinary synchronous functions. Return provenance must resolve to
+reference parameters on every returning path; local stack addresses cannot
+escape. Function summaries propagate possible parameter origins through calls
+and recursion. Removed targets, reference-containing fields/containers, async
+transfer and exceptional reference-call contracts are rejected. This introduces
+neither heap-stable reference storage nor mutable-reference loans. Scalar List
+parameters with indexed mutation may reclaim replacements under the existing
+copy-or-exclusive call contract; an exclusive caller root is retired before the
+callee can reclaim its array. Recursive helpers require the same bounded
+replacement proof as helpers called from loops.
+
+Ownership mode preserves a List base throughout index and indexed-value
+evaluation, including caught expressions that replace its binding. Replacing the
+collection of an active iteration requires a proven independent iteration value.
+Permitted private removal-hook method calls share the automatic exactly-once
+obligation; internal hook function symbols cannot bypass dispatch.
+
+Worker hooks run automatically for initialized snapshot objects when their last
+owner is released. Cleanup cannot await, yield, create tasks or otherwise call
+async intrinsics. Caught failures include region-local destruction; cancellation
+finishes synchronous cleanup before terminal publication. Non-repeated native
+heap List-element stores preserve old aliases, while repeated nested scalar List
+stores require an independent base tree. Annotated workers may repeatedly replace
+shared fields and elements under their existing Arc snapshot ownership contract.
+There is no general escaping stack-reference or native shared-graph reclamation
+guarantee.

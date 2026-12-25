@@ -83,6 +83,11 @@ fn check_loads_a_local_wasm_package_through_pack_and_use() {
     fs::create_dir_all(root.join("code")).unwrap();
     fs::create_dir_all(root.join("local")).unwrap();
     fs::write(
+        root.join("Adamantium.toml"),
+        "[profile.dev]\ngarbage-collector='none'\n",
+    )
+    .unwrap();
+    fs::write(
         root.join("project.toml"),
         "name='LocalPackageTest'\nversion='1.0.0'\ndescription=''\nauthors=[]\n",
     )

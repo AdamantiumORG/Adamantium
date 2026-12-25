@@ -12,7 +12,15 @@ pub fn build(root: &Path, config: &build_config::Config) -> Result<PathBuf, Stri
     let source = directory.join(format!("{name}.c"));
     fs::write(
         &source,
-        configured_build::gc_source(source_text(&program, "main")?, Some(config), true),
+        configured_build::gc_source(
+            source_text(
+                &program,
+                "main",
+                config.text("garbage-collector") == "ownership",
+            )?,
+            Some(config),
+            true,
+        ),
     )
     .map_err(|e| e.to_string())?;
     if config.text("emit") == "c" {
@@ -111,7 +119,11 @@ pub fn optimization_flag(level: optimizer::Level) -> &'static str {
 }
 
 /// Read build inputs here, keeping filesystem access out of code generation.
-pub fn source_text(program: &typed::Program, entry: &str) -> Result<String, String> {
+pub fn source_text(
+    program: &typed::Program,
+    entry: &str,
+    ownership: bool,
+) -> Result<String, String> {
     let mut assets = std::collections::HashMap::new();
     for function in program.package_functions.values() {
         if !assets.contains_key(&function.wasm_path) {
@@ -121,5 +133,5 @@ pub fn source_text(program: &typed::Program, entry: &str) -> Result<String, Stri
             assets.insert(function.wasm_path.clone(), bytes);
         }
     }
-    adamantium_codegen::portable::emit_with_packages(program, entry, &assets)
+    adamantium_codegen::portable::emit_with_scopes(program, entry, &assets, ownership)
 }

@@ -38,16 +38,173 @@ pub(super) fn shutdown() {
     }
 }
 
+#[derive(Default)]
+struct CleanupErrors(Mutex<Vec<String>>);
+impl std::ops::Deref for CleanupErrors {
+    type Target = Mutex<Vec<String>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl Drop for CleanupErrors {
+    fn drop(&mut self) {
+        // Cancellation has no language result frame to receive an error. Report
+        // remaining failures after all callbacks have finished, without panicking.
+        use std::io::Write;
+        for error in self
+            .0
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "Adamantium async cleanup failed: {error}"
+            );
+        }
+    }
+}
+
+/// The existing Arc ownership of a worker snapshot is also its lifecycle owner.
+/// Drop runs the language hook synchronously before releasing nested fields.
+struct WorkerObject {
+    fields: Mutex<Vec<Owned>>,
+    program: Arc<Program>,
+    class: u32,
+    armed: std::sync::atomic::AtomicBool,
+    initialized: std::sync::atomic::AtomicBool,
+    contained: std::sync::atomic::AtomicBool,
+    errors: Arc<CleanupErrors>,
+}
+impl std::ops::Deref for WorkerObject {
+    type Target = Mutex<Vec<Owned>>;
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
+}
+impl WorkerObject {
+    fn new(
+        class: u32,
+        fields: Vec<Owned>,
+        program: Arc<Program>,
+        armed: bool,
+        errors: Arc<CleanupErrors>,
+    ) -> Self {
+        for value in &fields {
+            value.mark_contained();
+        }
+        Self {
+            fields: Mutex::new(fields),
+            program,
+            class,
+            armed: std::sync::atomic::AtomicBool::new(armed),
+            initialized: std::sync::atomic::AtomicBool::new(armed),
+            contained: std::sync::atomic::AtomicBool::new(false),
+            errors,
+        }
+    }
+    fn copy(&self, fields: Vec<Owned>) -> Self {
+        Self::new(
+            self.class,
+            fields,
+            self.program.clone(),
+            self.initialized.load(std::sync::atomic::Ordering::Acquire),
+            self.errors.clone(),
+        )
+    }
+}
+impl Drop for WorkerObject {
+    fn drop(&mut self) {
+        let fields = std::mem::take(self.fields.get_mut().unwrap_or_else(|e| e.into_inner()));
+        let hook = self
+            .armed
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+            .then(|| {
+                self.program.classes[self.class as usize]
+                    .remove_hook
+                    .as_deref()
+            })
+            .flatten();
+        let Some(hook) = hook else {
+            for mut field in fields.into_iter().rev() {
+                field.bind_cleanup(&self.errors);
+                drop(field);
+            }
+            return;
+        };
+        let receiver = Owned::Object(
+            self.class,
+            Arc::new(Self::new(
+                self.class,
+                fields,
+                self.program.clone(),
+                false,
+                self.errors.clone(),
+            )),
+        );
+        if let Err(error) = interpreter::cleanup(self.program.clone(), hook, receiver.clone()) {
+            self.errors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(error);
+        }
+        // The temporary receiver is disarmed. Its final drop releases children
+        // only after the parent hook, and aliases keep their own Arc owners.
+        if let Owned::Object(_, object) = &receiver {
+            let mut fields = object.fields.lock().unwrap_or_else(|e| e.into_inner());
+            // Do not clear fields retained by a hook-created alias.
+            if Arc::strong_count(object) == 1 {
+                while let Some(mut value) = fields.pop() {
+                    value.bind_cleanup(&self.errors);
+                    drop(value);
+                }
+            }
+        }
+    }
+}
+
+struct WorkerList(Mutex<Vec<Owned>>);
+impl WorkerList {
+    fn new(values: Vec<Owned>) -> Self {
+        for value in &values {
+            value.mark_contained();
+        }
+        Self(Mutex::new(values))
+    }
+}
+impl std::ops::Deref for WorkerList {
+    type Target = Mutex<Vec<Owned>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl Drop for WorkerList {
+    fn drop(&mut self) {
+        let values = self.0.get_mut().unwrap_or_else(|e| e.into_inner());
+        while let Some(value) = values.pop() {
+            drop(value);
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Owned {
     Scalar(Type, Value),
     String(Arc<str>),
-    List(Arc<Mutex<Vec<Owned>>>),
-    Object(u32, Arc<Mutex<Vec<Owned>>>),
+    List(Arc<WorkerList>),
+    Object(u32, Arc<WorkerObject>),
     Optional(Type, Option<Arc<Owned>>),
     Handle(Arc<Handle>),
 }
 impl Owned {
+    fn object(&self) -> Option<&WorkerObject> {
+        if let Self::Object(_, object) = self {
+            Some(object)
+        } else {
+            None
+        }
+    }
+
     fn equal(&self, other: &Self) -> Result<bool, String> {
         Ok(match (self, other) {
             (Self::String(a), Self::String(b)) => a == b,
@@ -141,13 +298,77 @@ impl Owned {
     fn assigned(&self) -> Self {
         match self {
             Self::Object(id, fields) => {
-                Self::Object(*id, Arc::new(Mutex::new(fields.lock().unwrap().clone())))
+                Self::Object(*id, Arc::new(fields.copy(fields.lock().unwrap().clone())))
             }
-            Self::List(fields) => Self::List(Arc::new(Mutex::new(
+            Self::List(fields) => Self::List(Arc::new(WorkerList::new(
                 fields.lock().unwrap().iter().map(Self::assigned).collect(),
             ))),
             _ => self.clone(),
         }
+    }
+    fn mark_contained(&self) {
+        match self {
+            Self::Object(_, object) => {
+                object
+                    .contained
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            Self::List(values) => {
+                for value in values.lock().unwrap().iter() {
+                    value.mark_contained();
+                }
+            }
+            Self::Optional(_, Some(value)) => value.mark_contained(),
+            _ => {}
+        }
+    }
+    fn bind_cleanup(&mut self, errors: &Arc<CleanupErrors>) {
+        match self {
+            Self::Object(_, object) => {
+                if let Some(object) = Arc::get_mut(object) {
+                    object.errors = errors.clone();
+                    for field in object.fields.get_mut().unwrap_or_else(|e| e.into_inner()) {
+                        field.bind_cleanup(errors);
+                    }
+                }
+            }
+            Self::List(values) => {
+                if let Some(values) = Arc::get_mut(values) {
+                    for value in values.0.get_mut().unwrap_or_else(|e| e.into_inner()) {
+                        value.bind_cleanup(errors);
+                    }
+                }
+            }
+            Self::Optional(_, Some(value)) => {
+                if let Some(value) = Arc::get_mut(value) {
+                    value.bind_cleanup(errors);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn into_transfer(self) -> Outcome {
+        let result = self.transfer()?;
+        fn donate(value: &Owned) {
+            match value {
+                Owned::Object(_, object) if Arc::strong_count(object) == 1 => {
+                    object
+                        .armed
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    for field in object.lock().unwrap().iter() {
+                        donate(field);
+                    }
+                }
+                Owned::List(values) if Arc::strong_count(values) == 1 => {
+                    for value in values.lock().unwrap().iter() {
+                        donate(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        donate(&self);
+        Ok(result)
     }
     fn transfer(&self) -> Outcome {
         fn copy(value: &Owned, path: &mut HashSet<usize>, depth: usize) -> Outcome {
@@ -166,7 +387,7 @@ impl Owned {
                         .map(|v| copy(v, path, depth + 1))
                         .collect::<Result<_, _>>()?;
                     path.remove(&pointer);
-                    Owned::Object(*id, Arc::new(Mutex::new(fields)))
+                    Owned::Object(*id, Arc::new(value.object().expect("object").copy(fields)))
                 }
                 Owned::List(fields) => {
                     let pointer = Arc::as_ptr(fields) as usize;
@@ -179,7 +400,7 @@ impl Owned {
                         .map(|v| copy(v, path, depth + 1))
                         .collect::<Result<_, _>>()?;
                     path.remove(&pointer);
-                    Owned::List(Arc::new(Mutex::new(values)))
+                    Owned::List(Arc::new(WorkerList::new(values)))
                 }
                 Owned::Optional(ty, v) => Owned::Optional(
                     *ty,
@@ -408,8 +629,8 @@ fn immediate(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outcome {
     if let Some(name) = name.strip_prefix("$async.create.") {
         let index = find(program, name)?;
         let args = args
-            .iter()
-            .map(Owned::transfer)
+            .into_iter()
+            .map(Owned::into_transfer)
             .collect::<Result<Vec<_>, _>>()?;
         let program = program.clone();
         let task = runtime()?.create(async move { execute(program, index, args, 0).await });
@@ -451,7 +672,11 @@ fn immediate(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outcome {
     }
     if let Some(id) = name.strip_prefix("$async.spawn_class.") {
         let id: u32 = id.parse().map_err(|_| "invalid actor type")?;
-        let state = args[0].transfer()?;
+        let state = args
+            .into_iter()
+            .next()
+            .ok_or("missing actor state")?
+            .into_transfer()?;
         let Owned::Object(actual, _) = state else {
             return Err("expected class state".into());
         };
@@ -468,7 +693,7 @@ fn immediate(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outcome {
                 match execute(program.clone(), index, args, 0).await {
                     Ok(value) => {
                         // A cancelled response handle does not stop the actor.
-                        let _ = message.reply.try_send(Ok(value.transfer()?));
+                        let _ = message.reply.try_send(Ok(value.into_transfer()?));
                     }
                     Err(error) => {
                         let _ = message.reply.try_send(Err(error.clone()));
@@ -488,13 +713,15 @@ fn immediate(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outcome {
         let Handle::Actor(actor) = args[0].handle()? else {
             return Err("listener requires actor address".into());
         };
-        let arguments = args[1..]
-            .iter()
-            .map(Owned::transfer)
+        let sender = actor.sender.clone();
+        let actor_task = actor.task.clone();
+        let arguments = args
+            .into_iter()
+            .skip(1)
+            .map(Owned::into_transfer)
             .collect::<Result<Vec<_>, _>>()?;
         let (reply, response) = host::channel(None).map_err(|e| e.to_string())?;
-        actor
-            .sender
+        sender
             .try_send(Invocation {
                 name: name.into(),
                 arguments,
@@ -502,11 +729,21 @@ fn immediate(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outcome {
             })
             .map_err(|_| "actor is closed or failed")?;
         let task = runtime()?.spawn(async move {
-            response
+            let response = response
                 .receive()
                 .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "actor stopped without responding".to_string())?
+                .map_err(|e| e.to_string())
+                .and_then(|value| {
+                    value.ok_or_else(|| "actor stopped without responding".to_string())
+                })
+                .and_then(|value| value);
+            if response.is_err() {
+                // Dropping an in-flight reply closes the channel before the
+                // executor publishes cancellation. Wait for actor cleanup and
+                // terminal publication before exposing a failed response.
+                let _ = poll_fn(|cx| actor_task.poll_result(cx)).await;
+            }
+            response
         });
         return Ok(Owned::Handle(Arc::new(Handle::Task(LanguageTask::new(
             task,
@@ -540,11 +777,13 @@ async fn intrinsic(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outc
             let Handle::Channel(channel) = args[0].handle()? else {
                 return Err("expected channel".into());
             };
-            channel
-                .sender
-                .send(args[1].transfer()?)
-                .await
-                .map_err(|e| e.to_string())?;
+            let sender = channel.sender.clone();
+            let payload = args
+                .into_iter()
+                .nth(1)
+                .ok_or("missing channel payload")?
+                .into_transfer()?;
+            sender.send(payload).await.map_err(|e| e.to_string())?;
             Owned::none()
         }
         "$async.receive" => {
@@ -558,7 +797,7 @@ async fn intrinsic(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outc
                 .map_err(|e| e.to_string())?;
             Owned::Optional(
                 channel.ty,
-                value.map(|v| v.transfer().map(Arc::new)).transpose()?,
+                value.map(|v| v.into_transfer().map(Arc::new)).transpose()?,
             )
         }
         "$async.join" => {
@@ -581,7 +820,7 @@ async fn intrinsic(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outc
             if let Some(error) = failure {
                 return Err(error);
             }
-            Owned::List(Arc::new(Mutex::new(output)))
+            Owned::List(Arc::new(WorkerList::new(output)))
         }
         "$async.shutdown" => {
             if args.is_empty() {

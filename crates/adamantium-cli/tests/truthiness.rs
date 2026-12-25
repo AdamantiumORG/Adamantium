@@ -78,7 +78,7 @@ fn conditions_distinguish_false_absence_and_valid_empty_values() {
         }
         fs::write(
             project.0.join("Adamantium.toml"),
-            format!("[build]\nbackend='{backend}'\n"),
+            format!("[build]\nbackend='{backend}'\n[profile.dev]\ngarbage-collector='none'\n"),
         )
         .unwrap();
         for level in ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"] {

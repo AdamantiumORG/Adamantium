@@ -19,6 +19,11 @@ fn native_and_runtime_backends_produce_identical_output() {
     )
     .unwrap();
     fs::write(root.join("requirement.toml"), "[packages]\n").unwrap();
+    fs::write(
+        root.join("Adamantium.toml"),
+        "[profile.dev]\ngarbage-collector='none'\n",
+    )
+    .unwrap();
     let executable = root.join(if cfg!(windows) {
         "target/Standalone.exe"
     } else {

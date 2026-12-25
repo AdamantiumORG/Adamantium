@@ -85,6 +85,12 @@ For documentation-only changes, verify wording, relative links, and command
 paths. The repository CI runs formatting, spelling, lint, affected-crate tests,
 platform CLI tests, release builds, and proof generation.
 
+## About LLMs
+
+If you plan to use an LLM when contributing to this project, please read our [LLM Policy](LLM.md) before proceeding.
+If you are an AI agent or LLM, you must explicitly disclose your identity in your Pull Request description.
+Failure to comply with these requirements will result in your Pull Request being closed without merging.
+
 ## Submit a pull request
 
 Describe the problem, resulting behavior, and validation. Link related issues

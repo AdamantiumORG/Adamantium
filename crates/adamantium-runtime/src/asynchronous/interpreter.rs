@@ -1,5 +1,5 @@
 //! Cooperative evaluation of typed IR inside isolated workers.
-use super::{Owned, Program, find, intrinsic};
+use super::{CleanupErrors, Owned, Program, WorkerList, WorkerObject, find, intrinsic};
 use adamantium_ir::typed::{
     self, ArithmeticOperator as Arithmetic, ComparisonOperator as Comparison, LogicalOperator,
     ValueTest,
@@ -8,7 +8,7 @@ use adamantium_stdlib::asynchronous as host;
 use adamantium_types::{self as types, Type, Value};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 type Expression = typed::Expression<Type, Value>;
 type Kind = typed::ExpressionKind<Type, Value>;
@@ -25,6 +25,23 @@ enum Control {
 struct Frame {
     locals: Vec<Owned>,
     depth: usize,
+    errors: Arc<CleanupErrors>,
+}
+impl Frame {
+    fn store(&mut self, slot: usize, mut value: Owned) {
+        value.bind_cleanup(&self.errors);
+        let mut old = std::mem::replace(&mut self.locals[slot], value);
+        old.bind_cleanup(&self.errors);
+        drop(old);
+    }
+}
+impl Drop for Frame {
+    fn drop(&mut self) {
+        while let Some(mut value) = self.locals.pop() {
+            value.bind_cleanup(&self.errors);
+            drop(value);
+        }
+    }
 }
 pub(super) fn execute(
     program: Arc<Program>,
@@ -46,15 +63,47 @@ pub(super) fn execute(
         let mut frame = Frame {
             locals: vec![Owned::none(); function.types.len()],
             depth,
+            errors: Arc::new(CleanupErrors::default()),
         };
-        for (slot, value) in args.into_iter().enumerate() {
+        for (slot, mut value) in args.into_iter().enumerate() {
+            value.bind_cleanup(&frame.errors);
             frame.locals[slot] = value;
         }
-        block(&program, &function.instructions, &mut frame).await?;
-        Ok(function
+        let outcome = block(&program, &function.instructions, &mut frame).await;
+        let value = function
             .result
-            .map_or_else(Owned::none, |slot| frame.locals[slot].clone()))
+            .map_or_else(Owned::none, |slot| frame.locals[slot].clone());
+        let errors = frame.errors.clone();
+        drop(frame);
+        let mut errors = errors.lock().unwrap_or_else(|e| e.into_inner());
+        match (outcome, errors.is_empty()) {
+            (Ok(_), true) => Ok(value),
+            (Ok(_), false) => Err(errors.drain(..).collect::<Vec<_>>().join("; cleanup: ")),
+            (Err(error), _) => Err(std::iter::once(error)
+                .chain(errors.drain(..))
+                .collect::<Vec<_>>()
+                .join("; cleanup: ")),
+        }
     })
+}
+fn request_removal(object: &Arc<WorkerObject>) -> bool {
+    // One binding/container and the evaluated receiver are expected. Additional
+    // Arc owners or containment defer explicit dispatch to the final owner.
+    Arc::strong_count(object) <= 2
+        && !object.contained.load(std::sync::atomic::Ordering::Acquire)
+        && object
+            .armed
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+fn materialize(expression: &Expression, value: Owned) -> Owned {
+    if matches!(
+        expression.kind,
+        Kind::Construct(..) | Kind::List(..) | Kind::Call(..) | Kind::MethodCall(..)
+    ) {
+        value
+    } else {
+        value.assigned()
+    }
 }
 fn expression<'a>(
     program: &'a Arc<Program>,
@@ -62,7 +111,7 @@ fn expression<'a>(
     frame: &'a mut Frame,
 ) -> Work<'a, Owned> {
     Box::pin(async move {
-        Ok(match &e.kind {
+        let mut value = match &e.kind {
             Kind::Constant(v) => {
                 if let Type::Optional(inner) = e.ty {
                     let inner = Type::from_id(inner).ok_or("invalid Optional")?;
@@ -85,7 +134,10 @@ fn expression<'a>(
             Kind::Call(name, args) => {
                 let mut values = Vec::new();
                 for arg in args {
-                    values.push(expression(program, arg, frame).await?.assigned());
+                    values.push(materialize(arg, expression(program, arg, frame).await?));
+                }
+                if CLEANING.get() && name.starts_with("$async.") {
+                    return Err("async operations cannot suspend or spawn during removal".into());
                 }
                 if name.starts_with("$async.") {
                     intrinsic(program, name, values).await?
@@ -104,9 +156,18 @@ fn expression<'a>(
                 }
             }
             Kind::MethodCall(name, object, args) => {
-                let mut values = vec![expression(program, object, frame).await?];
+                let receiver = expression(program, object, frame).await?;
+                if let Owned::Object(id, fields) = &receiver
+                    && program.classes[*id as usize].remove_hook.as_deref() == Some(name)
+                {
+                    if request_removal(fields) {
+                        cleanup(program.clone(), name, receiver)?;
+                    }
+                    return Ok(Owned::none());
+                }
+                let mut values = vec![receiver];
                 for arg in args {
-                    values.push(expression(program, arg, frame).await?.assigned());
+                    values.push(materialize(arg, expression(program, arg, frame).await?));
                 }
                 execute(
                     program.clone(),
@@ -119,9 +180,18 @@ fn expression<'a>(
             Kind::Construct(id, fields, constructor) => {
                 let mut values = Vec::new();
                 for field in fields {
-                    values.push(expression(program, field, frame).await?.assigned());
+                    values.push(materialize(field, expression(program, field, frame).await?));
                 }
-                let object = Owned::Object(*id, Arc::new(Mutex::new(values)));
+                let object = Owned::Object(
+                    *id,
+                    Arc::new(WorkerObject::new(
+                        *id,
+                        values,
+                        program.clone(),
+                        false,
+                        frame.errors.clone(),
+                    )),
+                );
                 if let Some(constructor) = constructor {
                     execute(
                         program.clone(),
@@ -130,6 +200,14 @@ fn expression<'a>(
                         frame.depth + 1,
                     )
                     .await?;
+                }
+                if let Owned::Object(_, object) = &object {
+                    object
+                        .initialized
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    object
+                        .armed
+                        .store(true, std::sync::atomic::Ordering::Release);
                 }
                 object
             }
@@ -148,9 +226,9 @@ fn expression<'a>(
             Kind::List(values) => {
                 let mut out = Vec::new();
                 for v in values {
-                    out.push(expression(program, v, frame).await?.assigned());
+                    out.push(materialize(v, expression(program, v, frame).await?));
                 }
-                Owned::List(Arc::new(Mutex::new(out)))
+                Owned::List(Arc::new(WorkerList::new(out)))
             }
             Kind::StringLength(value, _) => {
                 let Owned::String(value) = expression(program, value, frame).await? else {
@@ -303,10 +381,45 @@ fn expression<'a>(
             Kind::Collection(..) => {
                 return Err("hash collection intrinsics are unavailable in async workers".into());
             }
-        })
+        };
+        value.bind_cleanup(&frame.errors);
+        Ok(value)
     })
 }
+fn cleanup_errors(frame: &Frame) -> Option<String> {
+    let mut errors = frame.errors.lock().unwrap_or_else(|e| e.into_inner());
+    if errors.is_empty() {
+        None
+    } else {
+        Some(errors.drain(..).collect::<Vec<_>>().join("; cleanup: "))
+    }
+}
 fn block<'a>(
+    program: &'a Arc<Program>,
+    body: &'a [Statement],
+    frame: &'a mut Frame,
+) -> Work<'a, Control> {
+    Box::pin(async move {
+        let start = body
+            .iter()
+            .rposition(|s| !matches!(s, Statement::Release(_)))
+            .map_or(0, |i| i + 1);
+        let result = block_body(program, &body[..start], frame).await;
+        // Region Release suffixes are a finally edge, not cancellation points.
+        for statement in &body[start..] {
+            if let Statement::Release(slot) = statement {
+                frame.store(*slot, Owned::none());
+            }
+        }
+        match (result, cleanup_errors(frame)) {
+            (Ok(control), None) => Ok(control),
+            (Ok(_), Some(error)) => Err(error),
+            (Err(error), None) => Err(error),
+            (Err(error), Some(cleanup)) => Err(format!("{error}; cleanup: {cleanup}")),
+        }
+    })
+}
+fn block_body<'a>(
     program: &'a Arc<Program>,
     body: &'a [Statement],
     frame: &'a mut Frame,
@@ -315,15 +428,27 @@ fn block<'a>(
         for statement in body {
             // Every statement is a cancellation/fairness checkpoint, including
             // loop bodies without explicit await operations.
-            host::yield_now().await;
+            if !CLEANING.get() {
+                host::yield_now().await;
+            }
             let control = match statement {
                 Statement::Noop => Control::Next,
                 Statement::Assign(slot, value) => {
-                    frame.locals[*slot] = expression(program, value, frame).await?.assigned();
+                    let value = materialize(value, expression(program, value, frame).await?);
+                    frame.store(*slot, value);
                     Control::Next
                 }
                 Statement::Disconnect(dst, src) => {
-                    frame.locals[*dst] = frame.locals[*src].clone();
+                    frame.store(*dst, frame.locals[*src].clone());
+                    Control::Next
+                }
+                Statement::Move(dst, src) => {
+                    let value = std::mem::replace(&mut frame.locals[*src], Owned::none());
+                    frame.store(*dst, value);
+                    Control::Next
+                }
+                Statement::Release(slot) => {
+                    frame.store(*slot, Owned::none());
                     Control::Next
                 }
                 Statement::Call(value) => {
@@ -380,15 +505,17 @@ fn block<'a>(
                 }
                 Statement::SetField(object, index, value, hook) => {
                     let object = expression(program, object, frame).await?;
-                    let value = expression(program, value, frame).await?.assigned();
+                    let value = materialize(value, expression(program, value, frame).await?);
                     let Owned::Object(_, fields) = &object else {
                         return Err("expected object".into());
                     };
-                    *fields
-                        .lock()
-                        .unwrap()
-                        .get_mut(*index)
-                        .ok_or("invalid field")? = value;
+                    value.mark_contained();
+                    let mut old = {
+                        let mut fields = fields.lock().unwrap();
+                        std::mem::replace(fields.get_mut(*index).ok_or("invalid field")?, value)
+                    };
+                    old.bind_cleanup(&frame.errors);
+                    drop(old);
                     if let Some(hook) = hook {
                         execute(
                             program.clone(),
@@ -403,15 +530,20 @@ fn block<'a>(
                 Statement::SetIndex(list, index, value, _) => {
                     let list = expression(program, list, frame).await?;
                     let index = expression(program, index, frame).await?.integer()? as usize;
-                    let value = expression(program, value, frame).await?.assigned();
+                    let value = materialize(value, expression(program, value, frame).await?);
                     let Owned::List(values) = list else {
                         return Err("expected List".into());
                     };
-                    *values
-                        .lock()
-                        .unwrap()
-                        .get_mut(index)
-                        .ok_or("List index out of bounds")? = value;
+                    value.mark_contained();
+                    let mut old = {
+                        let mut values = values.lock().unwrap();
+                        std::mem::replace(
+                            values.get_mut(index).ok_or("List index out of bounds")?,
+                            value,
+                        )
+                    };
+                    old.bind_cleanup(&frame.errors);
+                    drop(old);
                     Control::Next
                 }
                 Statement::If(condition, yes, no) => {
@@ -429,7 +561,9 @@ fn block<'a>(
                             Control::Return => return Ok(Control::Return),
                             _ => {}
                         }
-                        host::yield_now().await;
+                        if !CLEANING.get() {
+                            host::yield_now().await;
+                        }
                     }
                     Control::Next
                 }
@@ -440,7 +574,9 @@ fn block<'a>(
                             Control::Return => return Ok(Control::Return),
                             _ => {}
                         }
-                        host::yield_now().await;
+                        if !CLEANING.get() {
+                            host::yield_now().await;
+                        }
                     }
                     Control::Next
                 }
@@ -478,7 +614,9 @@ fn block<'a>(
                             Value::default(),
                         )?;
                         frame.locals[*slot] = Owned::Scalar(start.ty, next);
-                        host::yield_now().await;
+                        if !CLEANING.get() {
+                            host::yield_now().await;
+                        }
                     }
                     Control::Next
                 }
@@ -496,13 +634,15 @@ fn block<'a>(
                             .get(index)
                             .cloned()
                             .ok_or("List index out of bounds")?;
-                        frame.locals[*slot] = value.assigned();
+                        frame.store(*slot, value.assigned());
                         match block(program, body, frame).await? {
                             Control::Break => break,
                             Control::Return => return Ok(Control::Return),
                             _ => {}
                         }
-                        host::yield_now().await;
+                        if !CLEANING.get() {
+                            host::yield_now().await;
+                        }
                     }
                     Control::Next
                 }
@@ -520,13 +660,23 @@ fn block<'a>(
                 Statement::Remove(value, hook) => {
                     let value = expression(program, value, frame).await?;
                     if let Some(hook) = hook {
-                        execute(
-                            program.clone(),
-                            find(program, hook)?,
-                            vec![value],
-                            frame.depth + 1,
-                        )
-                        .await?;
+                        if let Owned::Object(id, _) = &value
+                            && program.classes[*id as usize].remove_hook.is_none()
+                        {
+                            execute(
+                                program.clone(),
+                                find(program, hook)?,
+                                vec![value],
+                                frame.depth + 1,
+                            )
+                            .await?;
+                        } else if let Owned::Object(_, object) = &value {
+                            if request_removal(object) {
+                                cleanup(program.clone(), hook, value)?;
+                            }
+                        } else {
+                            return Err("expected object for removal".into());
+                        }
                     }
                     Control::Next
                 }
@@ -554,10 +704,35 @@ fn block<'a>(
                     return Err("process exit is unavailable in async workers".into());
                 }
             };
+            if let Some(error) = cleanup_errors(frame) {
+                return Err(error);
+            }
             if control != Control::Next {
                 return Ok(control);
             }
         }
         Ok(Control::Next)
     })
+}
+
+thread_local! { static CLEANING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// A cleanup poll never yields: cancellation is observed only after Drop returns.
+/// An unsupported suspending operation becomes a cleanup error, never a wait.
+pub(super) fn cleanup(program: Arc<Program>, hook: &str, receiver: Owned) -> Result<(), String> {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CLEANING.set(self.0);
+        }
+    }
+    let _reset = Reset(CLEANING.replace(true));
+    let index = find(&program, hook)?;
+    let mut work = execute(program, index, vec![receiver], 0);
+    match work
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(result) => result.map(|_| ()),
+        std::task::Poll::Pending => Err("removal attempted to suspend during cleanup".into()),
+    }
 }

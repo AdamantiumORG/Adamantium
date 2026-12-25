@@ -1,6 +1,6 @@
 # Build configuration
 
-`adamantium build [PROJECT_DIRECTORY]` reads `settings.toml` (with legacy `Adamantium.toml` support) in the project directory. When the directory is omitted, the command uses the current directory. Only the `build` subcommand loads build profiles from this file; project metadata is shared by project commands. `adamantium run` and the bare-path command `adamantium PROJECT_DIRECTORY` retain their existing defaults and optimization flags. These profiles configure compiled Adamantium programs. The Cargo profiles in the compiler workspace control how Rust builds the compiler itself.
+`adamantium build [PROJECT_DIRECTORY]` reads `settings.toml` (with legacy `Adamantium.toml` support) in the project directory. When the directory is omitted, the command uses the current directory. `build` resolves the selected build profile and CLI overrides. `check`, `run`, the bare-path command, and project tests also honor the resolved memory-management mode; their existing optimization flag behavior is unchanged. These profiles configure compiled Adamantium programs. The Cargo profiles in the compiler workspace control how Rust builds the compiler itself.
 
 ## Project settings
 
@@ -21,7 +21,7 @@ professional = false
 
 `adamantium build` selects `[dev]`; `adamantium build --release` selects
 `[release]`. Set `garbage-collector = "normal"` in either profile to enable runtime
-collection safepoints. The default is `"none"` in every profile. When disabled,
+collection safepoints. The default is `"ownership"` in every profile. In `"none"` mode,
 allocated backing storage stays alive until process exit, so long running
 allocation heavy programs can use more memory. Both NASM and C respect this
 setting. `[heading]` replaces the metadata from legacy `project.toml`, which
@@ -29,7 +29,8 @@ remains readable when `settings.toml` is absent. Other build tables and custom
 `[profile.NAME]` profiles are also supported in `settings.toml`.
 
 `garbage-collector` is optional, as are `[dev]` and `[release]`. Omitting it
-uses `"none"`; a project only needs to specify it when enabling collection.
+uses `"ownership"`; no setting is needed for ownership. Traditional GC requires
+an explicit `"normal"`; `"none"` explicitly selects the legacy no-GC behavior.
 
 You can define a custom profile directly as a table:
 
@@ -210,3 +211,39 @@ function, reusing the existing exhaustive expression visitor. Branches copy and
 join only tracked allocation-site states; loop bodies are visited once and
 newly surviving allocations are checked at the backedge without unrolling. Neither policy changes the collector, language semantics, source
 files or existing profile resolver.
+
+## Verified ownership mode
+
+Ownership is the default nontracing mode, including when no build configuration
+file exists or when a selected/inherited profile omits the setting. The following
+setting is optional:
+
+```toml
+[profile.dev]
+garbage-collector = "ownership"
+```
+
+This enables deterministic allocation scopes after a conservative compiler
+eligibility check. Explicit `"none"` retains backing allocations until exit;
+explicit `"normal"` enables the tracing collector. Ownership mode does not emit
+GC frame registration or safepoints and does not rely on a shutdown sweep.
+It supports scope-local Classes/Lists/strings/optional payloads and scalar
+function results. Escaping heap assignments/results, lifecycle hooks, offsets,
+opaque calls and async are rejected. Static leak-retention diagnostics are
+unnecessary in this mode; its stricter eligibility check still runs. See the
+[complete scope contract](../MEMORY_SAFETY.md#deterministic-allocation-scopes-default-subset)
+for current limits. Unsupported programs fail; the compiler never selects GC
+automatically. Phase 3 remains unfinished and full-language GC-free memory
+safety is not established.
+
+To opt into tracing GC for a profile:
+
+```toml
+[profile.dev]
+garbage-collector = "normal"
+```
+
+`adamantium build --garbage-collector normal` overrides the selected profile.
+The flag also accepts `ownership` and `none`; it has the same validation and
+precedence as other build overrides. Parent profiles preserve their explicit
+mode, and children inherit it unless they override it.

@@ -39,6 +39,7 @@ impl Generator {
         }
 
         self.load(copy);
+        self.contain_loaded(Type::List(element_ty.id()));
         self.next_slot = mark;
     }
 

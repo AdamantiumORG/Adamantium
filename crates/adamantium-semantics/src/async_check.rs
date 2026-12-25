@@ -198,6 +198,7 @@ pub(super) fn validate_workers(
     source: &syntax::Program,
     functions: &[super::Function],
     location: &std::cell::Cell<Option<super::TypeErrorLocation>>,
+    automatic_hooks: bool,
 ) -> Result<(), String> {
     let mut pending = source
         .functions
@@ -221,6 +222,38 @@ pub(super) fn validate_workers(
                 "EASYNC002: package call '{name}' is not supported in worker code"
             ));
         };
+        // Automatic hooks are implicit callees and need the same worker audit.
+        fn hooks(
+            ty: Type,
+            classes: &[syntax::ClassDefinition],
+            seen: &mut std::collections::HashSet<u32>,
+            pending: &mut Vec<String>,
+        ) {
+            match ty {
+                Type::Class(id) if seen.insert(id) => {
+                    for method in &classes[id as usize].methods {
+                        if method.name == "__remove__" {
+                            pending.push(method.function.clone());
+                        }
+                    }
+                    for field in &classes[id as usize].fields {
+                        hooks(field.ty, classes, seen, pending);
+                    }
+                }
+                Type::List(inner) | Type::Optional(inner) => {
+                    if let Some(ty) = Type::from_id(inner) {
+                        hooks(ty, classes, seen, pending);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if automatic_hooks {
+            let mut classes = std::collections::HashSet::new();
+            for ty in &function.types {
+                hooks(*ty, &source.classes, &mut classes, &mut pending);
+            }
+        }
         let parsed = &source.functions[index];
         for (index, ty) in function.types.iter().enumerate() {
             if let Err(error) = transferable(&source.classes, *ty, &mut Vec::new()) {

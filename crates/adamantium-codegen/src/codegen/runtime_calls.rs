@@ -93,10 +93,27 @@ impl Generator {
         }
         let mark = self.next_slot;
         let mut slots = Vec::new();
-        for argument in arguments {
+        for (index, argument) in arguments.iter().enumerate() {
             self.expression(argument);
-            self.clone_class(argument.ty);
+            if !self.shared_calls.borrows(name, arguments, index)
+                && !self.exclusive_calls.borrows(argument)
+            {
+                self.clone_expression(argument);
+            }
             slots.push(self.save());
+            if self.ownership
+                && crate::typed::aom::independent_list(argument.ty)
+                && self.exclusive_calls.borrows(argument)
+                && let Kind::Variable(source) = argument.kind
+            {
+                // The callee may reclaim/rebind this exclusive array. Retire
+                // the dead caller root so its later Release cannot free it again.
+                self.emit(format!(
+                    "    mov qword {}, 0\n    mov qword {}, 0",
+                    memory(source, 0),
+                    memory(source, 8)
+                ));
+            }
         }
         let size = slots.len() * 16;
         for offset in (0..size).step_by(4096) {

@@ -1399,7 +1399,7 @@ Create clear compiler diagnostics.
 * [ ] Complete compiler
 * [ ] Complete CLI
 * [ ] Complete core language
-* [x] Complete memory-safety system
+* [ ] Complete memory-safety system (full-language ownership and async lifecycle remain unfinished)
 * [ ] Complete standard library
 * [ ] Complete package manager
 * [ ] Complete testing system
@@ -2057,7 +2057,7 @@ Async should be implemented **only after the core language, runtime, package sys
 ### 41. Prepare the stable release
 
 * [ ] Complete core language
-* [x] Complete memory-safety system
+* [ ] Complete memory-safety system (full-language ownership and async lifecycle remain unfinished)
 * [ ] Complete runtime
 * [ ] Complete standard library
 * [ ] Complete package manager
@@ -2204,3 +2204,69 @@ Resume this backlog only after all five foundation stages are complete.
 - [ ] Complete the broader language, memory, optimization, async and advanced-feature roadmap.
 
 See `IMPLEMENTATION_CHECKLIST.md` for validation results and remaining scope.
+
+## Automatic Ownership Management (AOM)
+
+* [x] Infer unobservable List transfers with control-flow and fixed-point slot liveness
+* [x] Infer conservative synchronous read-only List call borrowing in NASM and C11
+* [x] Preserve value-copy semantics, aliases, offsets, and owned async snapshots
+* [x] Infer exclusive access for dead unaliased Class/List call arguments
+* [x] Transfer Class and class-containing List storage while preserving existing copies
+* [x] Pin optional aggregate captures and opaque method/collection escapes
+* [x] Validate possible offset origins at normal CFG joins
+* [x] Insert last-use root releases and clear caught-error temporary roots
+* [x] Interpret Move/Release in owned async worker frames
+* [ ] Model exceptional liveness edges instead of excluding caught-error bodies
+* [ ] Extend inference to lifecycle-bearing classes, optionals, and escaping references
+* [ ] Generate deterministic cleanup for normal, early, error, and partial-initialization exits
+* [ ] Verify destruction order and exactly-once destruction across all runtime paths
+* [ ] Integrate lifetime/cleanup inference with async captures, cancellation, actors, and channels
+* [ ] Prove GC-free memory safety before changing the documented runtime guarantees
+
+### Deterministic allocation-scope subset
+
+* [x] Add checked garbage-collector='ownership' with fail-closed scope eligibility checks
+* [x] Reuse registry owners for reverse-order, nontracing backing deallocation
+* [x] Generate function, iteration and try markers in NASM/C11, including error/early exits
+* [x] Add an ownership exit path that rejects remaining allocations without a shutdown sweep
+* [x] Verify actual Box frees, nested resource Drop counts/order, and bounded repeated allocation
+* [x] Integrate synchronous automatic __remove__, exactly-once dispatch and destructor error isolation
+* [x] Preserve lifecycle cleanup boundaries through optimization and nested branches
+* [x] Roll back newly transferred heap results if exceptional function cleanup fails
+* [x] Transfer exact typed heap edges using class layouts, excluding numeric address collisions
+* [x] Reclaim independent scalar List trees on replacement, including loop-carried roots
+* [x] Support scalar List field replacement in fresh independent local classes
+* [x] Transfer general heap fields in non-repeated synchronous code without invalidating aliases
+* [x] Defer captured Class removal and reject direct hook-call bypasses
+* [x] Order late children after parents and drain destructor-created obligations, including cycles
+* [x] Extend lifecycle guarantees to verified worker snapshots and non-suspending cancellation cleanup
+* [x] Support heap-valued returns and generation-tagged ownership promotion across allocation scopes
+* [x] Preserve outer heap assignments through nested successful/failed try cleanup
+* [x] Bound temporary allocation lifetimes in allocating loop conditions
+* [x] Support local scalar offsets with branch-origin checks and iteration escape guards
+* [ ] Support escaping heap field/element writes, general offsets and opaque collections in ownership mode
+* [x] Enable audited isolated async snapshot boundaries and test default-mode class task cancellation
+* [ ] Complete async lifecycle hooks and full-language ownership verification
+* [ ] Establish a full-language lifetime/destruction proof beyond the checked scope subset
+
+### Default ownership selection
+
+* [x] Default omitted memory settings to ownership in every profile
+* [x] Resolve memory settings consistently in build, check, run, and project tests
+* [x] Preserve explicit normal/none settings and add a CLI memory-mode override
+* [x] Generate projects without redundant ownership settings; document explicit GC opt-in
+* [x] Test no-file/empty/inherited settings and both backend selections
+* [ ] Complete Phase 3 ownership features; default ownership is not a full-language safety claim
+
+- [x] Guard eager List reclamation against iterator loans and index/value evaluation writes; test both native backends at O0/O2.
+- [ ] Complete escaping raw-reference lifetimes and bounded general shared native graph replacement before declaring Phase 3 complete; verified worker dispatch and cancellation cleanup are implemented.
+
+- [x] Add automatic worker hooks, non-suspending cancellation cleanup, typed region Release finally edges, and native export thunk registration.
+- [x] Support repeated worker snapshot field/List-element updates, native non-repeated heap element stores, and bounded independent nested scalar List-element replacement.
+- [ ] Finish escaping raw-reference storage/lifetime support and bounded arbitrary shared native graph replacement; Phase 3 remains incomplete.
+
+- [x] Infer ordinary scalar reference-parameter/result provenance through multiple calls and recursive summaries; reject local-stack returns and removed caller targets.
+- [x] Reclaim independent mutable scalar List parameter replacements under existing copy/exclusive contracts; retire exclusive caller roots in both emitters.
+- [x] Include recursive helper components and their transitive callees in repeated shared-replacement rejection.
+- [ ] Add heap-stable escaping reference cells, mutable loan semantics, and exceptional/closure/container provenance; scalar borrowed returns do not complete this requirement.
+- [ ] Replace sticky native captures with explicit owner/alias edge release and a deterministic cyclic ownership model before supporting arbitrary repeated shared graph replacement.

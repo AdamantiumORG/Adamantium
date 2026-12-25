@@ -54,6 +54,7 @@ pub fn build(root: &Path, config: &Config) -> Result<PathBuf, String> {
             &name,
             config.level(),
             Some(config),
+            config,
         )
     };
     if config.flag("timings") {

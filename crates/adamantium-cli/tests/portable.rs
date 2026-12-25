@@ -6,6 +6,12 @@ impl Project {
         let root =
             std::env::temp_dir().join(format!("adamantium-portable-{name}-{}", std::process::id()));
         fs::create_dir_all(root.join("code")).unwrap();
+        // This fixture exercises features beyond the current ownership subset.
+        fs::write(
+            root.join("Adamantium.toml"),
+            "[profile.dev]\ngarbage-collector='none'\n",
+        )
+        .unwrap();
         fs::write(
             root.join("project.toml"),
             "name='Portable'\nversion='1.0.0'\ndescription=''\nauthors=[]\n",
@@ -895,6 +901,1019 @@ fun main() {
                 output.stdout, b"value\r\nguard\r\nhit\r\nenum\r\n",
                 "{backend} {level}"
             );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn automatic_list_transfers_and_shared_calls_preserve_value_semantics() {
+    let project = Project::new(
+        "aom",
+        r#"
+fun first(values:List[int]) r:int { r=values[0]; }
+fun forwarded(values:List[int]) r:int { r=first(values); }
+fun modify(values:List[int]) r:int { values[0]=90; r=values[0]; }
+fun make(flag:bool) r:List[List[int]] {
+    var values=List[List[3]];
+    if flag { r=values; return r; }
+    r=List[List[4]];
+}
+fun exercise() r:None {
+    var original=List[1,2];
+    assert(forwarded(original)==1);
+    assert(original[0]==1);
+    assert(modify(original)==90);
+    assert(original[0]==1);
+    var copy=original;
+    copy[0]=8;
+    assert(original[0]==1);
+    var moved=copy;
+    assert(moved[0]==8);
+    var nested=make(true);
+    var nested_copy=nested;
+    nested_copy[0][0]=7;
+    assert(nested[0][0]==3);
+    var final=nested_copy;
+    assert(final[0][0]==7);
+    var shared=List[5];
+    var alias=shared.as_variable;
+    var independent=shared;
+    independent[0]=6;
+    assert(alias[0]==5);
+    var address=shared.offset;
+    var via_address=address.by_offset;
+    assert(via_address[0]==5);
+    for i in 0..3 {
+        var retained=original;
+        retained[0]=i;
+        assert(original[0]==1);
+        var fresh=List[i];
+        var local=fresh;
+        assert(local[0]==i);
+    }
+    for i in 0..600 {
+        var temporary=List["temporary"+" value"];
+        var transfer=temporary;
+        assert(transfer[0]=="temporary value");
+    }
+    assert(forwarded(original)==1);
+}
+fun main() {
+    exercise();
+    var original=List[1];
+    var error=try { var snapshot=original; snapshot[0]=9; print.newline(snapshot[8]); };
+    assert(error!=None);
+    assert(original[0]==1);
+    print.newline("aom ok");
+}
+"#,
+    );
+    fs::write(
+        project.0.join("Adamantium.toml"),
+        "[profile.dev]\ngarbage-collector='normal'\n",
+    )
+    .unwrap();
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .arg("build")
+                .arg(&project.0)
+                .arg(level)
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).ends_with("aom ok\r\n"),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn phase2_class_transfers_exclusive_calls_and_error_roots_preserve_semantics() {
+    let project = Project::new(
+        "aom-phase2",
+        r#"
+class Item(pub n:int) { fun __remove__() { print.newline(self.n); } }
+class Parent(pub &child:Item) {}
+class Fail(pub n:int) { fun __new__() { panic("construction failed"); } }
+fun read(x:Parent) r:int { r=x.child.n; }
+fun wrap(x:Item) r:Optional[Item] { r=x; }
+fun change(x:Item) r:int { x.n=9; r=x.n; }
+fun change_list(x:List[int]) r:int { x[0]=9; r=x[0]; }
+fun overlap(x:List[int], y:List[int]) r:int { x[0]=9; r=y[0]; }
+fun classes() r:None {
+    var item=Item(n=1);
+    assert(change(item)==9);
+    assert(item.n==1);
+    var independent=item;
+    independent.n=2;
+    assert(item.n==1);
+    var transferred=independent;
+    assert(change(transferred)==9);
+    var parent=Parent(child=item);
+    var moved_parent=parent;
+    assert(read(moved_parent)==1);
+    var retained=Item(n=11);
+    var holder=Parent(child=retained);
+    assert(change(retained)==9);
+    assert(holder.child.n==11);
+    var source=Item(n=13);
+    var captured=Parent(child=source);
+    var destination=source;
+    destination.n=12;
+    assert(captured.child.n==13);
+    var original=Item(n=1);
+    var wrapped=wrap(original);
+    original.n=14;
+    assert(wrapped.n==1);
+    var values=List[Item(n=3)];
+    var copy=values;
+    var entry=copy[0];
+    entry.n=4;
+    copy[0]=entry;
+    assert(values[0].n==3);
+    var moved=copy;
+    assert(moved[0].n==4);
+    var numbers=List[1];
+    assert(overlap(numbers,numbers)==1);
+    var last=List[2];
+    assert(change_list(last)==9);
+    var alias=item.as_variable;
+    item.remove;
+    assert(alias.n==1);
+    alias.remove;
+}
+fun early(flag:bool) r:int {
+    var item=Item(n=5);
+    if flag { r=change(item); return r; }
+    r=item.n;
+}
+fun main() {
+    classes();
+    assert(early(true)==9);
+    assert(early(false)==5);
+    var live=Parent(child=Item(n=7));
+    var error=try { var partial=List[Fail(n=1)]; };
+    assert(error!=None);
+    var result=List["outer"+" alive",try { panic("caught"); }]:List[Optional[string]];
+    assert(result[0]=="outer alive");
+    for i in 0..800 { var garbage=List["temporary"+" value"]; }
+    assert(read(live)==7);
+    print.newline("phase2 ok");
+}
+"#,
+    );
+    fs::write(
+        project.0.join("Adamantium.toml"),
+        "[profile.dev]\ngarbage-collector='normal'\n",
+    )
+    .unwrap();
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .arg("build")
+                .arg(&project.0)
+                .arg(level)
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).ends_with("phase2 ok\r\n"),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).starts_with("1\r\n"),
+                "explicit removal must run exactly once: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn ownership_scopes_reclaim_loop_and_exception_storage_without_gc() {
+    let project = Project::new(
+        "aom-owned",
+        r#"
+class Item(pub values:List[List[string]],pub n:int) {}
+fun consume(values:List[int]) r:int {
+    var temporary=List[List["callee"+" buffer"]];
+    r=values[0];
+}
+fun early(flag:bool) r:int {
+    var parent=Item(n=7,values=List[List["parent"+" buffer"]]);
+    for i in 0..3 {
+        var child=List["child"+" buffer"];
+        if flag { r=parent.n; return r; }
+    }
+    r=parent.n;
+}
+fun moved() r:int {
+    var a=List[3]; var b=a;
+    var c=Item(n=4,values=List[List["move"+" buffer"]]); var d=c;
+    r=b[0]+d.n;
+}
+fun main() {
+    assert(moved()==7);
+    var scalar=1; var scalar_alias=scalar.as_variable; scalar_alias=2; assert(scalar==2);
+    var list=List[1]; var list_alias=list.as_variable; list_alias[0]=2; assert(list[0]==2);
+    var parent=Item(n=3,values=List[List["live"+" parent"]]);
+    for i in 0..3000 {
+        var source=List[i];
+        var destination=source;
+        assert(consume(destination)==i);
+        assert(destination[0]==i);
+        var object=Item(n=i,values=List[List["temporary"+" value"]]);
+        var copy=object;
+        assert(copy.n==i);
+        var error=try {
+            var nested=try { var failed=List["first"+" allocation",List["out of bounds"][5]]; };
+            assert(nested!=None);
+            var partial=Item(n=List[1][3],values=List[List["partial"+" field"]]);
+        };
+        assert(error!=None);
+        if i==1 { continue; }
+        if i==2000 { break; }
+    }
+    var n=0;
+    while n<10 { var temporary=List["while"+" value"]; n=n+1; if n==3 { continue; } }
+    until n==12 { var temporary=List[n]; n=n+1; }
+    loop { var temporary=List[1]; break; }
+    for element in List[List[1],List[2]] { var local=element; assert(local[0]>0); }
+    assert(early(true)==7);
+    assert(early(false)==7);
+    assert(parent.values[0][0]=="live parent");
+    print.newline("owned ok");
+}
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .arg("build")
+                .arg(&project.0)
+                .arg(level)
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).ends_with("owned ok\r\n"),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
+        let emit = if backend == "c" { "c" } else { "assembly" };
+        let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+            .args(["build", project.0.to_str().unwrap(), "--emit", emit, "-O0"])
+            .env("ADAMANTIUM_BACKEND", backend)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let path = String::from_utf8(build.stdout).unwrap();
+        let path = path.trim().strip_prefix("Built ").unwrap();
+        let emitted = fs::read_to_string(path).unwrap();
+        assert!(emitted.contains("ad_owned_leave"));
+        assert!(emitted.contains("ad_owned_exit"));
+        assert!(!emitted.contains("call ad_gc_") && !emitted.contains("call ad_linux_gc_"));
+        assert!(!emitted.contains(" ad_gc_enter(s,") && !emitted.contains(" ad_gc_collect();"));
+    }
+}
+
+#[test]
+fn ownership_mode_rejects_unproved_lifetimes_and_shared_replacement() {
+    for (index, (source, expected)) in [
+        (
+            "fun main() { var x=List[\"old\"]; for i in 0..2 { x=List[\"new\"]; } print.newline(x); }",
+            "heap assignment can escape",
+        ),
+        (
+            "fun main() { var x=List[\"old\"]; for i in 0..2 { x=List[\"new\"]; } print.newline(x); }",
+            "heap assignment can escape",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let project = Project::new(&format!("owned-reject-{index}"), source);
+        fs::write(
+            project.0.join("Adamantium.toml"),
+            "[profile.dev]\ngarbage-collector='ownership'\non-memory-leak='abort'\n",
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+            .args(["build", project.0.to_str().unwrap(), "--emit", "c"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(expected), "{error}");
+        assert!(
+            !error.contains("E0401"),
+            "ownership eligibility must replace retention warnings: {error}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn ownership_entry_arguments_explicit_exit_and_unhandled_errors_reclaim_storage() {
+    for (index, (source, arguments, status, text)) in [
+        ("fun main(text:string) { var values=List[text]; print.newline(values[0]); }", &["--text", "owned argument"][..], 0, "owned argument"),
+        ("fun main() { var values=List[\"owned\"+\" value\"]; exit(code=0); }", &[][..], 0, ""),
+        ("fun fail(x:List[int]) r:int { var nested=List[List[\"owned\"+\" value\"]]; r=x[8]; } fun main() { var values=List[1]; print.newline(fail(values)); }", &[][..], 2, ""),
+    ].into_iter().enumerate() {
+        let project = Project::new(&format!("owned-exits-{index}"), source);
+        fs::write(project.0.join("Adamantium.toml"), "[profile.dev]\ngarbage-collector='ownership'\n").unwrap();
+        for backend in ["c", "nasm"] {
+            if backend == "nasm" && std::env::consts::ARCH != "x86_64" { continue; }
+            for level in ["-O0", "-O2"] {
+                let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                    .args(["build",project.0.to_str().unwrap(),level]).env("ADAMANTIUM_BACKEND",backend).output().unwrap();
+                assert!(build.status.success(), "{backend} {level}: {}", String::from_utf8_lossy(&build.stderr));
+                let output = Command::new(project.0.join(if cfg!(windows) { "target/Portable.exe" } else { "target/Portable" })).args(arguments).output().unwrap();
+                assert_eq!(output.status.code(), Some(status), "{backend} {level}: {}", String::from_utf8_lossy(&output.stderr));
+                assert!(!String::from_utf8_lossy(&output.stderr).contains("ownership runtime error"));
+                assert!(String::from_utf8_lossy(&output.stdout).contains(text));
+                if status != 0 { assert!(String::from_utf8_lossy(&output.stdout).contains("out of bounds") || String::from_utf8_lossy(&output.stderr).contains("out of bounds")); }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn owned_heap_returns_promote_nested_values_without_gc() {
+    let project = Project::new(
+        "owned-returns",
+        r#"
+class GuardedList(pub data:List[int]) {}
+class RefItem(pub n:int) {}
+class Buffer(pub data:List[List[int]]) {}
+class Child(pub data:List[string]) {}
+class Parent(pub &child:Child,pub name:string) {}
+class Failed(pub data:List[string]) { fun __new__() { panic("construction failed"); } }
+class Guard(pub n:int) {
+    fun __new__() { assert(self.n>0); }
+    fun __change__() { assert(self.n>0); }
+}
+fun text() r:string { r="returned"+" text"; }
+fun nested() r:List[List[string]] { r=List[List[text()]]; }
+fun object() r:Parent {
+    var values=nested();
+    var child=Child(data=values[0]);
+    r=Parent(child=child,name="returned"+" parent");
+}
+fun maybe(flag:bool) r:Optional[Parent] {
+    if flag { r=object(); return r; }
+    r=None;
+}
+fun early() r:List[int] {
+    for i in 0..10 { r=List[i]; return r; }
+    r=List[99];
+}
+fun carried() r:List[List[int]] {
+    var current=List[List[0,0]];
+    for i in 0..2000 {
+        current=List[List[i,i+1]];
+        if i%2==0 { continue; }
+        for j in 0..2 { current=List[List[i,j]]; if j==1 { break; } }
+    }
+    var error=try { current=List[List[2000,2]]; panic("after replace"); };
+    assert(error!=None);
+    r=current;
+}
+fun main() {
+    var buffer=Buffer(data=List[List[0]]);
+    for i in 0..2000 { buffer.data=List[List[i,i+1]]; }
+    assert(buffer.data[0][0]==1999);
+    var failedwrite=try { buffer.data=List[List[2000]]; panic("after field write"); };
+    assert(failedwrite!=None);
+    assert(buffer.data[0][0]==2000);
+    assert(early()[0]==0);
+    assert(carried()[0][0]==2000);
+    for i in 0..1000 {
+        var value=maybe(true);
+        var words=nested();
+        var returned_text=text();
+        assert(value.child.data[0]=="returned text");
+        assert(value.name=="returned parent");
+        assert(words[0][0]==returned_text);
+        assert(maybe(false)==None);
+        var caught=try {
+            var inner=try { words=nested(); print.newline(words[9]); };
+            assert(inner!=None);
+            value=maybe(true);
+            returned_text=text();
+            print.newline(words[8]);
+        };
+        assert(caught!=None);
+        assert(words[0][0]==returned_text);
+        assert(value.child.data[0]==returned_text);
+        var succeeded=try { words=nested(); };
+        assert(succeeded==None);
+        assert(words[0][0]==returned_text);
+        var error=try { var kept=object(); print.newline(kept.child.data[4]); };
+        assert(error!=None);
+    }
+    var failed=try { var partial=Failed(data=List[text()]); };
+    assert(failed!=None);
+    var guarded=Guard(n=1);
+    var changed=try { guarded.n=0; };
+    assert(changed!=None);
+    assert(guarded.n==0);
+    assert(checkoffsets());
+    var count=0;
+    while List[count][0]<3 { count=count+1; }
+    until List[count][0]==6 { count=count+1; }
+    assert(count==6);
+    checkindexreplacement();
+    print.newline("returns ok");
+}
+fun indexafter(e:Optional[string]) r:u64 { r=1; }
+fun valueafter(e:Optional[string]) r:int { r=6; }
+fun escapinglistreference() r:List[Optional[RefItem]] {
+    r=List[None:Optional[RefItem]];
+    var caught=try { var local=RefItem(n=77); r[0]=local; panic("escape"); };
+    assert(caught!=None);
+}
+fun checkindexreplacement() r:None {
+    var escaped=escapinglistreference();
+    assert(escaped[0].n==77);
+    var matrix=List[List[0,0],List[1,1]];
+    var snapshot=matrix[0];
+    for i in 0..20000 { matrix[0]=List[i,i+1]; }
+    assert(matrix[0][0]==19999);
+    assert(snapshot[0]==0);
+    var holder=Buffer(data=List[List[0]]);
+    for i in 0..2000 { holder.data[0]=List[i]; }
+    assert(holder.data[0][0]==1999);
+    var words=List["old"+" value"];
+    var prior=words[0];
+    words[0]="new"+" value";
+    assert(prior=="old value");
+    assert(words[0]=="new value");
+    var x=List[7,7,7];
+    assert(x[indexafter(try { x=List[9]; panic("index"); })]==7);
+    assert(x[0]==9);
+    x=List[7,7,7];
+    x[0]=valueafter(try { x=List[8]; panic("value"); });
+    assert(x[0]==8);
+    var c=GuardedList(data=List[7,7,7]);
+    assert(c.data[indexafter(try { c.data=List[9]; panic("field"); })]==7);
+    assert(c.data[0]==9);
+}
+fun checkoffsets() r:bool {
+    var a=1;
+    var b=2;
+    var p=a.offset;
+    if a==1 { p=a.offset; } else { p=b.offset; }
+    assert(p.by_offset==1);
+    for i in 0..10 {
+        var q=a.offset;
+        if i%2==0 { q=a.offset; } else { q=b.offset; }
+        assert(q.by_offset>0);
+    }
+    r=true;
+}
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .args(["build", project.0.to_str().unwrap(), level])
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).ends_with("returns ok\r\n"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn owned_removal_hooks_are_automatic_ordered_and_exactly_once() {
+    let project = Project::new(
+        "owned-hooks",
+        r#"
+class Item(pub id:int) { fun __remove__() { print.newline(self.id); } }
+class Parent(pub &child:Item) { fun __remove__() { print.newline(100+self.child.id); } }
+class Bad(pub &child:Item) { fun __remove__() { panic("destructor failed"); } }
+class Broken(pub &child:Item) {
+    fun __new__() { panic("construction failed"); }
+    fun __remove__() { print.newline("invalid partial destructor"); }
+}
+class Manual(pub id:int) {
+    fun __remove__() { print.newline(self.id); }
+    pub fun destroy() r:None { self.__remove__(); }
+}
+class Empty() { fun __remove__() { print.newline("empty"); } }
+class Reader(pub data:List[string]) {
+    fun __remove__() {
+        var copy=words(self.data);
+        assert(copy[0]=="alive");
+        assert(self.data[0]=="alive");
+    }
+}
+fun words(value:List[string]) r:List[string] { r=value; }
+fun make() r:Item { r=Item(id=7); }
+fun failedreturn() r:Item { var bad=Bad(child=Item(id=17)); r=Item(id=18); }
+fun alreadyfailed() r:Item { r=Item(id=20); panic("before return"); }
+fun main() {
+    if true { var scoped=Item(id=3); }
+    print.newline("after scope");
+    for i in 0..2 {
+        var a=Item(id=i);
+        var b=Item(id=10+i);
+        print.newline("body");
+    }
+    var failed=try { var bad=Bad(child=Item(id=9)); panic("original failure"); };
+    assert(failed!=None);
+    print.newline(failed);
+    var partial=try { var broken=Broken(child=Item(id=8)); };
+    assert(partial!=None);
+    var nested=try { var parent=Parent(child=Item(id=2)); };
+    assert(nested==None);
+    var empty=try { var a=Empty(); var b=Empty(); };
+    assert(empty==None);
+    var reader=try { var read=Reader(data=List["al"+"ive"]); };
+    assert(reader==None);
+    var returning=try { var discarded=failedreturn(); };
+    assert(returning!=None);
+    print.newline("after failed return");
+    var failedbefore=try { var discarded=alreadyfailed(); };
+    assert(failedbefore!=None);
+    var manual=Manual(id=42);
+    manual.destroy();
+    manual.destroy();
+    manual.remove;
+    var moved=make();
+    moved.remove;
+    print.newline("done");
+}
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .args(["build", project.0.to_str().unwrap(), level])
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let text = String::from_utf8_lossy(&output.stdout).replace('\r', "");
+            assert!(
+                text.contains("original failure; during destruction:"),
+                "{text}"
+            );
+            let trace = text
+                .lines()
+                .filter(|line| !line.contains("original failure; during destruction:"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            assert_eq!(
+                trace,
+                "3\nafter scope\nbody\n10\n0\nbody\n11\n1\n9\n8\n102\n2\nempty\nempty\n17\n18\nafter failed return\n20\n42\n7\ndone\n",
+                "{backend} {level}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn owned_destructor_failure_at_exit_is_reported_after_nested_cleanup() {
+    let project = Project::new(
+        "owned-drop-error",
+        r#"
+class Child(pub n:int) { fun __remove__() { print.newline(self.n); } }
+class Parent(pub &child:Child) { fun __remove__() { panic("cleanup failed"); } }
+fun main() { var value=Parent(child=Child(n=2)); }
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .args(["build", project.0.to_str().unwrap(), level])
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{backend} {level}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+                "2\n"
+            );
+            assert!(String::from_utf8_lossy(&output.stderr).contains("cleanup failed"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn owned_shared_fields_extend_lifetimes_and_order_new_children() {
+    let project = Project::new(
+        "owned-shared-fields",
+        r#"
+pack std/random;
+class Leaf(pub n:int) {
+    fun __remove__() { print.newline(self.n); }
+    pub fun destroy() r:None { self.__remove__(); }
+}
+class Holder(pub &child:Leaf,pub name:string,pub values:List[int]) {
+    fun __remove__() { print.newline(self.name); print.newline(self.values[0]); }
+}
+class Spawner(pub &child:Leaf) {
+    fun __remove__() { self.child=Leaf(n=31); print.newline("spawn"); }
+}
+class Node(pub &next:Node,pub &tail:Node,pub id:int) {
+    fun __remove__() { print.newline(self.id); }
+}
+class Capture(pub &child:Leaf) { fun __remove__() { print.newline("capture"); } }
+class NodeCtor(pub &next:NodeCtor,pub id:int) {
+    fun __new__() { if self.id==50 { self.next=NodeCtor(next=self,id=51); } }
+    fun __remove__() { print.newline(self.id); }
+}
+fun attach(holder:Capture) r:Leaf { r=Leaf(n=19); holder.child=r; }
+fun main() {
+    var parent=Holder(child=None,name="parent",values=List[1]);
+    var alias=parent;
+    parent.name="changed"+" parent";
+    parent.values=List[2];
+    parent.child=Leaf(n=11);
+    assert(alias.name=="parent");
+    assert(alias.values[0]==1);
+    var escaped=try { var child=Leaf(n=12); parent.child=child; child.destroy(); child.remove; panic("after write"); };
+    assert(escaped!=None);
+    assert(parent.child.n==12);
+    var spawned=try { var spawner=Spawner(child=Leaf(n=30)); };
+    assert(spawned==None);
+    var cyclic=try {
+        var a=Node(next=None,tail=None,id=40);
+        var b=Node(next=None,tail=None,id=41);
+        a.next=b;
+        b.next=a;
+        a.tail=Node(next=None,tail=None,id=42);
+    };
+    assert(cyclic==None);
+    var constructed=try { var c=NodeCtor(next=None,id=50); };
+    assert(constructed==None);
+    var returned=try {
+        var capture=Capture(child=None);
+        var value=attach(capture);
+        assert(capture.child==None);
+        assert(value.n==19);
+        print.newline("returned");
+    };
+    assert(returned==None);
+    var selected=try {
+        var items=List[Leaf(n=60)];
+        var chosen=rng.choise(items);
+        chosen.destroy();
+        var ignored=items[0].destroy();
+        assert(items[0].n==60);
+        print.newline("chosen");
+    };
+    assert(selected==None);
+    print.newline("done");
+}
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .args(["build", project.0.to_str().unwrap(), level])
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+                "spawn\n31\n30\n41\n40\n42\n50\n51\n50\nreturned\n19\ncapture\n19\ncapture\n60\nchosen\n60\ndone\nparent\n1\nchanged parent\n2\n12\n11\n",
+                "{backend} {level}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn owned_failed_returns_track_destructor_mutation_and_publication() {
+    let project = Project::new(
+        "owned-return-publication",
+        r#"
+class Result(pub &child:Result,pub id:int) {
+    fun __remove__() {
+        if self.child!=None { assert(self.child.id>0); }
+        print.newline(self.id);
+    }
+}
+class Container(pub &saved:Result) { fun __remove__() { print.newline("container"); } }
+class Guard(pub &result:Result,pub &publish:Container) {
+    fun __remove__() {
+        self.result.child=Result(child=self.result,id=82);
+        if self.publish!=None { self.publish.saved=self.result; }
+        panic("return cleanup failed");
+    }
+}
+class Destroying(pub &target:Destroying,pub &value:Destroying,pub id:int) {
+    fun __remove__() {
+        if self.id==90 { self.target.value=self; }
+        print.newline(self.id);
+    }
+}
+fun produce(target:Optional[Container]) r:Result {
+    r=Result(child=None,id=80);
+    var guard=Guard(result=r,publish=target);
+}
+fun main() {
+    var private=try { var discarded=produce(None); };
+    assert(private!=None);
+    var absent=None:Optional[Result];
+    var missing=try { absent.child=Result(child=None,id=99); };
+    assert(missing!=None);
+    print.newline("rolled back");
+    var target=Container(saved=None);
+    var published=try { var discarded=produce(target); };
+    assert(published!=None);
+    assert(target.saved.id==80);
+    assert(target.saved.child.id==82);
+    var outside=Destroying(target=None,value=None,id=91);
+    var invalid=try { var inside=Destroying(target=outside,value=None,id=90); };
+    assert(invalid!=None);
+    assert(outside.value==None);
+    print.newline("published");
+}
+"#,
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in ["c", "nasm"] {
+        if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+            continue;
+        }
+        for level in ["-O0", "-O2"] {
+            let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                .args(["build", project.0.to_str().unwrap(), level])
+                .env("ADAMANTIUM_BACKEND", backend)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let output = Command::new(project.0.join(if cfg!(windows) {
+                "target/Portable.exe"
+            } else {
+                "target/Portable"
+            }))
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{backend} {level}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+                "82\n80\nrolled back\npublished\n91\ncontainer\n82\n80\n",
+                "{backend} {level}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native linker and NASM for the assembly backend"]
+fn borrowed_reference_calls_and_independent_parameter_updates_agree_across_backends() {
+    let project = Project::new(
+        "borrowed-reference-calls",
+        r#"
+fun identity(pointer:offset[int]) result:offset[int] { result=pointer; }
+fun forward(pointer:offset[int]) result:offset[int] { result=identity(pointer); }
+fun choose(a:offset[int],b:offset[int],flag:bool) result:offset[int] {
+    if flag { result=forward(a); return result; }
+    result=forward(b);
+}
+fun recurse(pointer:offset[int],n:int) result:offset[int] {
+    if n==0 { result=pointer; return result; }
+    result=recurse(pointer,n-1);
+}
+fun update(items:List[List[int]]) result:int {
+    for i in 0..1000 { items[0]=List[i,i+1]; }
+    result=items[0][0];
+}
+fun rebind(items:List[int]) result:int {
+    items[0]=2;
+    for i in 0..1000 { items=List[i]; }
+    result=items[0];
+}
+fun main() {
+    var a=1; var b=2;
+    var first=choose(a.offset,b.offset,true);
+    var second=choose(a.offset,b.offset,false);
+    a=41; b=42;
+    print.newline(first.by_offset);
+    print.newline(second.by_offset);
+    print.newline(recurse(first,4).by_offset);
+    var items=List[List[7]];
+    for i in 0..3 { print.newline(update(items)); }
+    print.newline(items[0][0]);
+    var original=List[8];
+    print.newline(rebind(original));
+    print.newline(original[0]);
+    var exclusive=List[9];
+    print.newline(rebind(exclusive));
+}
+"#,
+    );
+    for mode in ["ownership", "normal", "none"] {
+        fs::write(
+            project.0.join("Adamantium.toml"),
+            format!("[profile.dev]\ngarbage-collector='{mode}'\n"),
+        )
+        .unwrap();
+        for backend in ["c", "nasm"] {
+            if backend == "nasm" && std::env::consts::ARCH != "x86_64" {
+                continue;
+            }
+            for level in ["-O0", "-O2"] {
+                let build = Command::new(env!("CARGO_BIN_EXE_adamantium"))
+                    .args(["build", project.0.to_str().unwrap(), level])
+                    .env("ADAMANTIUM_BACKEND", backend)
+                    .output()
+                    .unwrap();
+                assert!(
+                    build.status.success(),
+                    "{mode} {backend} {level}: {}",
+                    String::from_utf8_lossy(&build.stderr)
+                );
+                let output = Command::new(project.0.join(if cfg!(windows) {
+                    "target/Portable.exe"
+                } else {
+                    "target/Portable"
+                }))
+                .output()
+                .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{mode} {backend} {level}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+                    "41\n42\n41\n999\n999\n999\n7\n999\n8\n999\n",
+                    "{mode} {backend} {level}"
+                );
+            }
         }
     }
 }
