@@ -297,8 +297,15 @@ fn parse_manifest(path: &Path, expected_version: &str) -> Result<Manifest, Strin
 
 fn manifest_type(path: &Path, name: Option<&str>) -> Result<Type, String> {
     let name = name.ok_or_else(|| format!("{}: package type must be a string", path.display()))?;
-    let ty = Type::parse(name)
+    let ty = adamantium_types::prelude_type(name)
         .ok_or_else(|| format!("{}: unsupported package type '{name}'", path.display()))?;
+    if matches!(ty, Type::Optional(_)) || matches!(ty, Type::List(inner) if inner != Type::CHAR_ID)
+    {
+        return Err(format!(
+            "{}: unsupported package type '{name}'",
+            path.display()
+        ));
+    }
     if matches!(ty, Type::F128) {
         return Err(format!(
             "{}: f128 is not supported by wasi-command-v1",
@@ -318,7 +325,8 @@ fn identifier(name: &str) -> bool {
 
 fn default_value(ty: Type) -> &'static str {
     match ty {
-        Type::String => "\"\"",
+        Type::List(Type::CHAR_ID) => "\"\"",
+        Type::Char => "'\\0'",
         Type::Bool => "false",
         Type::F32 => "0:f32",
         Type::F64 => "0:f64",

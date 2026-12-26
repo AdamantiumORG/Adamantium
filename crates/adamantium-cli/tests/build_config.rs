@@ -557,7 +557,7 @@ fn foreign_language_suggestions_can_be_disabled() {
     let project = Project::new();
     fs::write(
         project.0.join("code/main.ad"),
-        "fun main(){ let count = 1; }",
+        "fun main(){ let mut count = 1; }",
     )
     .unwrap();
     project.config("[diagnostics]\nforeign_language_suggestions=true\n");
@@ -577,7 +577,7 @@ fn check_honors_foreign_language_configuration() {
     let project = Project::new();
     fs::write(
         project.0.join("code/main.ad"),
-        "fun main(){ let count = 1; }",
+        "fun main(){ let mut count = 1; }",
     )
     .unwrap();
     project.config("[diagnostics]\nforeign_language_suggestions=false\n");
@@ -756,7 +756,7 @@ fn default_ownership_rejects_unsupported_programs_in_build_check_and_run() {
     let p = Project::new();
     fs::write(
         p.0.join("code/main.ad"),
-        "fun main() { var x=List[\"old\"]; for i in 0..2 { x=List[\"new\"]; } print.newline(x); }",
+        "class Item(pub value:int) {} fun main() { var x=List[Item(value=0)]; for i in 0..2 { x=List[Item(value=i)]; } print.newline(x); }",
     )
     .unwrap();
     for command in ["build", "check", "run"] {

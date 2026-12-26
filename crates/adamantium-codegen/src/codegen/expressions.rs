@@ -14,6 +14,10 @@ impl Generator {
                     "    lea rax, [rel ad_string_{index}]\n    mov rdx, {}",
                     bytes.len()
                 ));
+                let mark = self.next_slot;
+                let raw = self.save();
+                self.evaluate(19, expr.ty, expr.ty, &[raw]);
+                self.next_slot = mark;
             }
             Kind::Variable(slot) => self.load(*slot),
             Kind::Test(test, value) => self.value_test(*test, value),
@@ -95,6 +99,19 @@ impl Generator {
                     self.clone_expression(value);
                     elements.push(self.save());
                 }
+                if expr.ty == Type::List(Type::CHAR_ID) {
+                    self.emit(format!("    mov rax, {}\n    xor edx, edx", values.len()));
+                    let capacity = self.save();
+                    self.evaluate(20, expr.ty, expr.ty, &[capacity]);
+                    let list = self.save();
+                    for element in elements {
+                        self.evaluate(21, expr.ty, expr.ty, &[list, element]);
+                        self.store(list);
+                    }
+                    self.load(list);
+                    self.next_slot = mark;
+                    return;
+                }
                 self.emit(format!(
                     "    mov ecx, {}\n    call ad_object_new",
                     values.len()
@@ -115,30 +132,37 @@ impl Generator {
                 self.contain_loaded(expr.ty);
                 self.next_slot = mark;
             }
-            Kind::StringLength(value, line) => {
+            Kind::ListLength(value, op, line) => {
                 let mark = self.next_slot;
+                let expr_length_type = value.ty;
                 self.expression(value);
                 let value = self.save();
-                self.evaluate_at(14, Type::U64, Type::String, &[value], *line);
+                self.evaluate_at(*op, Type::U64, expr_length_type, &[value], *line);
                 self.next_slot = mark;
             }
             Kind::Index(list, index, line) => {
                 let mark = self.next_slot;
-                let string = list.ty == Type::String;
+                let characters = list.ty == Type::List(Type::CHAR_ID);
                 self.expression(list);
                 let list = self.save();
                 self.expression(index);
                 let index = self.save();
-                if string {
-                    self.evaluate_at(15, Type::String, Type::String, &[list, index], *line);
+                self.emit_list_bounds(list, index, *line);
+                if characters {
+                    self.evaluate_at(
+                        15,
+                        Type::Char,
+                        Type::List(Type::CHAR_ID),
+                        &[list, index],
+                        *line,
+                    );
                 } else {
-                    self.emit_list_bounds(list, index, *line);
                     self.load(list);
                     self.emit("    mov r11, rax");
                     self.load(index);
                     self.emit(
-                        "    shl rax, 4\n    add r11, rax\n    mov rax, [r11]\n    mov rdx, [r11 + 8]",
-                    );
+                    "    shl rax, 4\n    add r11, rax\n    mov rax, [r11]\n    mov rdx, [r11 + 8]",
+                );
                 }
                 self.next_slot = mark;
             }

@@ -552,7 +552,11 @@ impl Generator<'_> {
         let previous = self.cloning_rvalue;
         self.cloning_rvalue = matches!(
             value.kind,
-            Kind::Construct(..) | Kind::List(..) | Kind::MethodCall(..)
+            Kind::Construct(..)
+                | Kind::List(..)
+                | Kind::String(..)
+                | Kind::Binary(..)
+                | Kind::MethodCall(..)
         ) || matches!(&value.kind, Kind::Call(name, _) if !name.starts_with('$') || name == "$async.await" || name == "$async.receive");
         let result = self.clone_value(source, value.ty);
         self.cloning_rvalue = previous;
@@ -600,6 +604,8 @@ impl Generator<'_> {
                     ))
                 }
             }
+            Type::List(_) if self.cloning_rvalue => source,
+            Type::List(Type::CHAR_ID) => self.evaluate(22, ty, ty, &[source], 0),
             Type::List(inner) => {
                 let copy=self.save(format!("(V){{(uint64_t)(uintptr_t)ad_object_clone(fields(s[{source}]),s[{source}].hi),s[{source}].hi}}"));
                 let inner = Type::from_id(inner).expect("checked list type");
@@ -625,8 +631,9 @@ impl Generator<'_> {
         Ok(match &expr.kind {
             Kind::Constant(v) => self.save(format!("(V){{UINT64_C({}),UINT64_C({})}}", v.lo, v.hi)),
             Kind::String(bytes) => {
-                let v = self.string(bytes);
-                self.save(v)
+                let raw = self.string(bytes);
+                let raw = self.save(raw);
+                self.evaluate(19, expr.ty, expr.ty, &[raw], 0)
             }
             Kind::Variable(s) => self.save(format!("s[{s}]")),
             Kind::Test(test, value) => {
@@ -690,6 +697,15 @@ impl Generator<'_> {
                 for v in values {
                     let s = self.expression(v)?;
                     slots.push(self.clone_expression(s, v));
+                }
+                if expr.ty == Type::List(Type::CHAR_ID) {
+                    let capacity = self.save(format!("(V){{{},0}}", values.len()));
+                    let list = self.evaluate(20, expr.ty, expr.ty, &[capacity], 0);
+                    for element in slots {
+                        let next = self.evaluate(21, expr.ty, expr.ty, &[list, element], 0);
+                        self.line(format!("s[{list}]=s[{next}];"));
+                    }
+                    return Ok(list);
                 }
                 let list = self.save(format!(
                     "(V){{(uint64_t)(uintptr_t)ad_object_new({}),{}}}",
@@ -776,18 +792,24 @@ impl Generator<'_> {
                     0,
                 )
             }
-            Kind::StringLength(v, line) => {
+            Kind::ListLength(v, op, line) => {
                 let s = self.expression(v)?;
-                self.evaluate(14, Type::U64, Type::String, &[s], *line)
+                self.evaluate(*op, Type::U64, v.ty, &[s], *line)
             }
             Kind::Index(list, index, line) => {
-                let string = list.ty == Type::String;
+                let characters = list.ty == Type::List(Type::CHAR_ID);
                 let list = self.expression(list)?;
                 let index = self.expression(index)?;
-                if string {
-                    self.evaluate(15, Type::String, Type::String, &[list, index], *line)
+                self.bounds(list, index, *line);
+                if characters {
+                    self.evaluate(
+                        15,
+                        Type::Char,
+                        Type::List(Type::CHAR_ID),
+                        &[list, index],
+                        *line,
+                    )
                 } else {
-                    self.bounds(list, index, *line);
                     self.save(format!("fields(s[{list}])[s[{index}].lo]"))
                 }
             }
@@ -849,9 +871,13 @@ impl Generator<'_> {
         ));
     }
     fn text(&mut self, text: &str, newline: bool) {
-        let v = self.string(text.as_bytes());
-        let s = self.save(v);
-        self.print(s, Type::String, newline);
+        let s = self
+            .expression(&Expression {
+                ty: Type::List(Type::CHAR_ID),
+                kind: Kind::String(text.as_bytes().to_vec()),
+            })
+            .expect("text literal");
+        self.print(s, Type::List(Type::CHAR_ID), newline);
     }
     fn statements(&mut self, body: &[Statement], function: &Function) -> Result<(), String> {
         for statement in body {
@@ -962,13 +988,16 @@ impl Generator<'_> {
                     }
                 }
                 Statement::SetIndex(list, index, value, line) => {
+                    let characters = list.ty == Type::List(Type::CHAR_ID);
                     let independent = adamantium_semantics::mature::aom::independent_element_base(list, &self.replaceable_lists, &self.independent_field_owners);
                     let list = self.expression(list)?;
                     let index = self.expression(index)?;
                     let s = self.expression(value)?;
                     let s = self.clone_expression(s, value);
                     self.bounds(list, index, *line);
-                    if self.ownership && independent && adamantium_semantics::mature::aom::scopes::heap(value.ty) {
+                    if characters {
+                        self.evaluate(18, Type::List(Type::CHAR_ID), Type::List(Type::CHAR_ID), &[list, index, s], *line);
+                    } else if self.ownership && independent && adamantium_semantics::mature::aom::scopes::heap(value.ty) {
                         self.line(format!("ad_owned_field_store(fields(s[{list}]),s[{index}].lo,&s[{s}],{});", value.ty.id()));
                     } else if self.ownership && adamantium_semantics::mature::aom::scopes::heap(value.ty) {
                         self.check(format!("ad_owned_heap_field_store(fields(s[{list}]),s[{index}].lo,&s[{s}],{})", value.ty.id()));
@@ -1065,7 +1094,7 @@ impl Generator<'_> {
                     self.line(format!("{condition}:; ad_gc_collect(); if(s[{index}].lo>=s[{list}].hi) goto {done};"));
                     let owner = self.owned_enter();
                     self.owned_loops.push(owner.clone());
-                    let s = self.save(format!("fields(s[{list}])[s[{index}].lo]"));
+                    let s = if inner == Type::CHAR_ID { self.evaluate(15, Type::Char, collection.ty, &[list, index], 0) } else { self.save(format!("fields(s[{list}])[s[{index}].lo]")) };
                     let s = self.clone_value(s, Type::from_id(inner).expect("checked list type"));
                     self.line(format!("s[{slot}]=s[{s}];"));
                     self.statements(body, function)?;

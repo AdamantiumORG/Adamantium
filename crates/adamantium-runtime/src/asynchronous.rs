@@ -163,13 +163,23 @@ impl Drop for WorkerObject {
     }
 }
 
-struct WorkerList(Mutex<Vec<Owned>>);
+struct WorkerList(Mutex<Vec<Owned>>, Option<Type>);
 impl WorkerList {
     fn new(values: Vec<Owned>) -> Self {
+        let ty = values.first().and_then(|v| {
+            if let Owned::Scalar(ty, _) = v {
+                Some(*ty)
+            } else {
+                None
+            }
+        });
+        Self::typed(values, ty)
+    }
+    fn typed(values: Vec<Owned>, ty: Option<Type>) -> Self {
         for value in &values {
             value.mark_contained();
         }
-        Self(Mutex::new(values))
+        Self(Mutex::new(values), ty)
     }
 }
 impl std::ops::Deref for WorkerList {
@@ -190,7 +200,6 @@ impl Drop for WorkerList {
 #[derive(Clone)]
 enum Owned {
     Scalar(Type, Value),
-    String(Arc<str>),
     List(Arc<WorkerList>),
     Object(u32, Arc<WorkerObject>),
     Optional(Type, Option<Arc<Owned>>),
@@ -207,14 +216,32 @@ impl Owned {
 
     fn equal(&self, other: &Self) -> Result<bool, String> {
         Ok(match (self, other) {
-            (Self::String(a), Self::String(b)) => a == b,
             (Self::Optional(_, None), Self::Optional(_, None)) => true,
             (Self::Optional(_, Some(a)), Self::Optional(_, Some(b))) => a.equal(b)?,
             (Self::Optional(_, None), _) | (_, Self::Optional(_, None)) => false,
             (Self::Scalar(ty, a), Self::Scalar(_, b)) => {
                 types::operation(7, *ty, *a, *b, Value::default())?.lo != 0
             }
-            (Self::List(a), Self::List(b)) => Arc::ptr_eq(a, b),
+            (Self::List(a), Self::List(b)) => {
+                if Arc::ptr_eq(a, b) {
+                    true
+                } else {
+                    let a = a.lock().unwrap().clone();
+                    let b = b.lock().unwrap().clone();
+                    if a.len() != b.len() {
+                        false
+                    } else {
+                        let mut equal = true;
+                        for (a, b) in a.iter().zip(&b) {
+                            if !a.equal(b)? {
+                                equal = false;
+                                break;
+                            }
+                        }
+                        equal
+                    }
+                }
+            }
             (Self::Object(_, a), Self::Object(_, b)) => Arc::ptr_eq(a, b),
             (Self::Handle(a), Self::Handle(b)) => Arc::ptr_eq(a, b),
             _ => false,
@@ -237,7 +264,22 @@ impl Owned {
         )
     }
     fn string(value: impl AsRef<str>) -> Self {
-        Self::String(Arc::from(value.as_ref()))
+        Self::List(Arc::new(WorkerList::typed(
+            value
+                .as_ref()
+                .chars()
+                .map(|c| {
+                    Self::Scalar(
+                        Type::Char,
+                        Value {
+                            lo: c as u32 as u64,
+                            hi: 0,
+                        },
+                    )
+                })
+                .collect(),
+            Some(Type::Char),
+        )))
     }
     fn integer(&self) -> Result<u64, String> {
         match self {
@@ -277,11 +319,21 @@ impl Owned {
     fn text(&self) -> Result<String, String> {
         Ok(match self {
             Self::Scalar(t, v) => types::display(*v, *t)?,
-            Self::String(v) => v.to_string(),
             Self::Optional(_, None) => "None".into(),
             Self::Optional(_, Some(v)) => v.text()?,
             Self::Object(..) => "<object>".into(),
             Self::Handle(_) => "<async handle>".into(),
+            Self::List(v) if v.1 == Some(Type::Char) => {
+                let values = v.lock().unwrap();
+                let mut text = String::with_capacity(values.len());
+                for value in values.iter() {
+                    let Self::Scalar(Type::Char, value) = value else {
+                        return Err("invalid character List element".into());
+                    };
+                    text.push(types::scalar(*value)?);
+                }
+                text
+            }
             Self::List(v) => format!(
                 "[{}]",
                 v.lock()
@@ -293,7 +345,7 @@ impl Owned {
             ),
         })
     }
-    /// Immutable strings and explicit handles can be shared; mutable aggregates
+    /// Explicit handles can be shared; mutable aggregates
     /// are recursively copied at every task, actor, message and result boundary.
     fn assigned(&self) -> Self {
         match self {
@@ -400,7 +452,7 @@ impl Owned {
                         .map(|v| copy(v, path, depth + 1))
                         .collect::<Result<_, _>>()?;
                     path.remove(&pointer);
-                    Owned::List(Arc::new(WorkerList::new(values)))
+                    Owned::List(Arc::new(WorkerList::typed(values, fields.1)))
                 }
                 Owned::Optional(ty, v) => Owned::Optional(
                     *ty,
@@ -607,7 +659,7 @@ fn immediate(program: &Arc<Program>, name: &str, args: Vec<Owned>) -> Outcome {
                 None
             };
             return Ok(Owned::Optional(
-                Type::String,
+                Type::List(Type::CHAR_ID),
                 error.map(|e| Arc::new(Owned::string(e))),
             ));
         }

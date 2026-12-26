@@ -513,14 +513,14 @@ impl Checker<'_> {
         }
         if call.name == "input" && !self.signatures.contains_key("input") {
             let prompt = match call.arguments.first() {
-                Some(prompt) => self.expression(prompt, Some(Type::String))?,
+                Some(prompt) => self.expression(prompt, Some(Type::List(Type::CHAR_ID)))?,
                 None => Expression {
-                    ty: Type::String,
+                    ty: Type::List(Type::CHAR_ID),
                     kind: Kind::String(Vec::new()),
                 },
             };
             return Ok(Expression {
-                ty: Type::String,
+                ty: Type::List(Type::CHAR_ID),
                 kind: Kind::Call("$input".into(), vec![prompt]),
             });
         }
@@ -621,9 +621,10 @@ impl Checker<'_> {
                         s.result
                     }
                 })
-                .or_else(|| (call.name == "input").then_some(Type::String)),
+                .or_else(|| (call.name == "input").then_some(Type::List(Type::CHAR_ID))),
             Expr::Decimal(_) => Some(Type::F64),
-            Expr::String(_) => Some(Type::String),
+            Expr::Char(_) => Some(Type::Char),
+            Expr::String(_) => Some(Type::List(Type::CHAR_ID)),
             Expr::Bool(_) => Some(Type::Bool),
             Expr::None => Some(Type::None),
             Expr::EnumVariant(ty, _) => Some(*ty),
@@ -634,19 +635,20 @@ impl Checker<'_> {
                 .map(|ty| Type::List(ty.id())),
             Expr::Index(list, _, _) => self.hint(list).and_then(|ty| match ty {
                 Type::List(inner) => Type::from_id(inner),
-                Type::String => Some(Type::String),
                 _ => None,
             }),
             Expr::Field(_, _, _) | Expr::MethodCall(_, _, _, _) => None,
             Expr::Negate(e) | Expr::Positive(e) => self.hint(e),
             Expr::Not(_) | Expr::Present(_) | Expr::Logical(_, _, _) => Some(Type::Bool),
             Expr::Binary(_, a, b) => match (self.hint(a), self.hint(b)) {
-                (Some(Type::String), Some(Type::String)) => Some(Type::String),
+                (Some(Type::List(Type::CHAR_ID)), Some(Type::List(Type::CHAR_ID))) => {
+                    Some(Type::List(Type::CHAR_ID))
+                }
                 (Some(a), Some(b)) => promoted(a, b).ok(),
                 (a, b) => a.or(b),
             },
             Expr::Compare(_, _, _) => Some(Type::Bool),
-            Expr::Try(_) => Some(Type::Optional(Type::String.id())),
+            Expr::Try(_) => Some(Type::Optional(Type::List(Type::CHAR_ID).id())),
             Expr::Offset(slot) => self.types[*slot].map(|ty| Type::Offset(ty.id())),
             Expr::Dereference(value, _) => self.hint(value).and_then(|ty| match ty {
                 Type::Offset(inner) => Type::from_id(inner),
@@ -727,8 +729,15 @@ impl Checker<'_> {
                     kind: Kind::Constant(types::literal(text, ty)?),
                 }
             }
+            Expr::Char(value) => Expression {
+                ty: Type::Char,
+                kind: Kind::Constant(Value {
+                    lo: *value as u32 as u64,
+                    hi: 0,
+                }),
+            },
             Expr::String(bytes) => Expression {
-                ty: Type::String,
+                ty: Type::List(Type::CHAR_ID),
                 kind: Kind::String(bytes.clone()),
             },
             Expr::Bool(value) => Expression {
@@ -860,7 +869,6 @@ impl Checker<'_> {
                 let list = self.expression(list, None)?;
                 let element_ty = match list.ty {
                     Type::List(inner) => Type::from_id(inner).ok_or("invalid List element type")?,
-                    Type::String => Type::String,
                     _ => {
                         return Err(position
                             .error(format!("invalid access: {} cannot be indexed", list.ty)));
@@ -882,8 +890,27 @@ impl Checker<'_> {
             Expr::Annotated(value, ty) => self.expression(value, Some(*ty))?,
             Expr::Cast(value, ty, position) => {
                 let value = self.expression(value, None)?;
-                self.convert(value, *ty)
-                    .map_err(|error| position.error(error))?
+                if (*ty == Type::Char && value.ty.integer())
+                    || (value.ty == Type::Char && ty.integer())
+                {
+                    if let Kind::Constant(v) = value.kind {
+                        Expression {
+                            ty: *ty,
+                            kind: Kind::Constant(
+                                types::convert(v, value.ty, *ty)
+                                    .map_err(|error| position.error(error))?,
+                            ),
+                        }
+                    } else {
+                        Expression {
+                            ty: *ty,
+                            kind: Kind::Convert(Box::new(value)),
+                        }
+                    }
+                } else {
+                    self.convert(value, *ty)
+                        .map_err(|error| position.error(error))?
+                }
             }
             Expr::Call(call) if call.name.starts_with("$async_") => {
                 self.async_expression(call, expected)?
@@ -894,10 +921,10 @@ impl Checker<'_> {
                 if matches!(object.ty, Type::Actor(_)) {
                     return Err(position.error("EASYNC001: actor state is private to its worker; use an asynclistener message"));
                 }
-                if object.ty == Type::String && field_name == "length" {
+                if matches!(object.ty, Type::List(_)) && field_name == "length" {
                     return Ok(Expression {
                         ty: Type::U64,
-                        kind: Kind::StringLength(Box::new(object), position.line()),
+                        kind: Kind::ListLength(Box::new(object), 14, position.line()),
                     });
                 }
                 if let Type::Optional(inner) = object.ty
@@ -937,13 +964,24 @@ impl Checker<'_> {
             }
             Expr::MethodCall(object, method_name, arguments, position) => {
                 let mut object = self.expression(object, None)?;
-                if object.ty == Type::String && method_name == "length" {
+                if (matches!(object.ty, Type::List(_)) && method_name == "length")
+                    || (object.ty == Type::List(Type::CHAR_ID)
+                        && matches!(method_name.as_str(), "byte_length" | "grapheme_length"))
+                {
                     if !arguments.is_empty() {
                         return Err(position.error("string.length() expects no arguments"));
                     }
                     return Ok(Expression {
                         ty: Type::U64,
-                        kind: Kind::StringLength(Box::new(object), position.line()),
+                        kind: Kind::ListLength(
+                            Box::new(object),
+                            match method_name.as_str() {
+                                "byte_length" => 16,
+                                "grapheme_length" => 17,
+                                _ => 14,
+                            },
+                            position.line(),
+                        ),
                     });
                 }
                 if let Type::Optional(inner) = object.ty
@@ -1050,14 +1088,16 @@ impl Checker<'_> {
                 kind: Kind::Not(Box::new(self.expression(value, Some(Type::Bool))?)),
             },
             Expr::Binary(op, a, b) => {
-                if self.hint(a) == Some(Type::String) || self.hint(b) == Some(Type::String) {
+                if self.hint(a) == Some(Type::List(Type::CHAR_ID))
+                    || self.hint(b) == Some(Type::List(Type::CHAR_ID))
+                {
                     if !matches!(op, Operator::Add) {
                         return Err("strings support only the '+' arithmetic operator".into());
                     }
-                    let a = self.expression(a, Some(Type::String))?;
-                    let b = self.expression(b, Some(Type::String))?;
+                    let a = self.expression(a, Some(Type::List(Type::CHAR_ID)))?;
+                    let b = self.expression(b, Some(Type::List(Type::CHAR_ID)))?;
                     Expression {
-                        ty: Type::String,
+                        ty: Type::List(Type::CHAR_ID),
                         kind: Kind::Binary((*op).into(), Box::new(a), Box::new(b)),
                     }
                 } else if matches!(self.hint(a), Some(Type::Class(_))) {
@@ -1121,7 +1161,8 @@ impl Checker<'_> {
                         let b = self.expression(b, Some(a.ty))?;
                         if !matches!(comparison, Comparison::Equal | Comparison::NotEqual)
                             && !a.ty.numeric()
-                            && a.ty != Type::String
+                            && a.ty != Type::Char
+                            && a.ty != Type::List(Type::CHAR_ID)
                         {
                             return Err(format!(
                                 "ordering comparison is not supported for {}",
@@ -1148,7 +1189,7 @@ impl Checker<'_> {
                 ),
             },
             Expr::Try(statements) => Expression {
-                ty: Type::Optional(Type::String.id()),
+                ty: Type::Optional(Type::List(Type::CHAR_ID).id()),
                 kind: Kind::Try(
                     statements
                         .iter()
@@ -1271,16 +1312,16 @@ impl Checker<'_> {
                 Instruction::Print(value, *newline)
             }
             Statement::Message(expr, panic, position) => Instruction::Message(
-                self.expression(expr, Some(Type::String))?,
+                self.expression(expr, Some(Type::List(Type::CHAR_ID)))?,
                 *panic,
                 position.line(),
             ),
             Statement::Assert(value, message, position) => {
                 let condition = self.expression(value, Some(Type::Bool))?;
                 let message = match message {
-                    Some(message) => self.expression(message, Some(Type::String))?,
+                    Some(message) => self.expression(message, Some(Type::List(Type::CHAR_ID)))?,
                     None => Expression {
-                        ty: Type::String,
+                        ty: Type::List(Type::CHAR_ID),
                         kind: Kind::String(
                             b"assertion failed: expected true, found false".to_vec(),
                         ),
@@ -1436,7 +1477,7 @@ impl Checker<'_> {
             }
             Statement::Match(value, arms, fallback) => {
                 let value = self.expression(value, None)?;
-                if matches!(value.ty, Type::String | Type::Class(_)) {
+                if matches!(value.ty, Type::Class(_)) {
                     return Err(format!("match is not supported for {}", value.ty));
                 }
                 let mut typed_arms = Vec::new();

@@ -445,7 +445,7 @@ fn optimize_expression(expression: &mut Expression, constants: &mut HashMap<usiz
         | Kind::Test(_, value)
         | Kind::Convert(value)
         | Kind::Dereference(value)
-        | Kind::StringLength(value, _)
+        | Kind::ListLength(value, _, _)
         | Kind::Field(value, _)
         | Kind::Unwrap(value, _) => optimize_expression(value, constants),
         Kind::Binary(_, left, right)
@@ -544,14 +544,16 @@ fn fold(expression: &mut Expression) {
             _ => None,
         },
         Kind::Compare(operator, left, right) => match (constant(left), constant(right)) {
-            (Some(left_value), Some(right_value)) if left.ty != Type::String => types::operation(
-                comparison_code(*operator),
-                left.ty,
-                left_value,
-                right_value,
-                Value::default(),
-            )
-            .ok(),
+            (Some(left_value), Some(right_value)) if left.ty != Type::List(Type::CHAR_ID) => {
+                types::operation(
+                    comparison_code(*operator),
+                    left.ty,
+                    left_value,
+                    right_value,
+                    Value::default(),
+                )
+                .ok()
+            }
             _ => None,
         },
         Kind::Logical(operator, left, right) => match (boolean(left), boolean(right)) {
@@ -644,7 +646,7 @@ fn pure(expression: &Expression) -> bool {
         Kind::Logical(_, a, b) => pure(a) && pure(b),
         Kind::Negate(_)
         | Kind::Convert(_)
-        | Kind::StringLength(_, _)
+        | Kind::ListLength(_, _, _)
         | Kind::Field(_, _)
         | Kind::Binary(_, _, _)
         | Kind::Compare(_, _, _)
@@ -1373,7 +1375,7 @@ mod tests {
                     vec![
                         Instruction::Print(
                             Expression {
-                                ty: Type::Optional(Type::String.id()),
+                                ty: Type::Optional(Type::List(Type::CHAR_ID).id()),
                                 kind: Kind::Try(vec![Instruction::Assign(0, value(9))]),
                             },
                             true,

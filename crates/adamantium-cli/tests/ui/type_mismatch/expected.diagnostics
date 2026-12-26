@@ -1,1 +1,1 @@
-Error E300 34..36 cannot assign or convert i32 to string
+Error E300 34..36 cannot assign or convert i32 to List[char]

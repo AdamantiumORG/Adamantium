@@ -162,7 +162,11 @@ impl Generator {
         let previous = self.cloning_rvalue;
         self.cloning_rvalue = matches!(
             value.kind,
-            Kind::Construct(..) | Kind::List(..) | Kind::MethodCall(..)
+            Kind::Construct(..)
+                | Kind::List(..)
+                | Kind::String(..)
+                | Kind::Binary(..)
+                | Kind::MethodCall(..)
         ) || matches!(&value.kind, Kind::Call(name, _) if !name.starts_with('$') || name == "$async.await" || name == "$async.receive");
         self.clone_class(value.ty);
         self.cloning_rvalue = previous;
@@ -198,6 +202,7 @@ impl Generator {
                     self.emit(format!("    mov rcx, rax\n    mov edx, {count}\n    call ad_object_clone\n    xor edx, edx"));
                 }
             }
+            Type::List(_) if self.cloning_rvalue => (),
             Type::List(inner) => self.clone_list(
                 Type::from_id(inner).expect("checked List element type must be available"),
             ),

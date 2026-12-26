@@ -223,7 +223,8 @@ Implement:
 
 ### Other types
 
-* [x] `string`
+* [x] `char` (32-bit Unicode Scalar Value)
+* [x] `String` and legacy `string` aliases for `List[char]`
 * [x] `bool`
 * [x] `None`
 * [x] `offset`
@@ -1121,7 +1122,7 @@ Adamantium must remain memory-safe.
 * [x] Implement warning handling
 * [x] Implement exit codes - normal completion, output failures, arithmetic/range failures
 * [x] Implement memory management - process-lifetime allocation with stable addresses and OS reclamation
-* [x] Implement string runtime - immutable literal storage and value copies; string operations are pending
+* [x] Implement string runtime - character Lists with Unicode scalar operations
 * [x] Implement list runtime - contiguous `Value` storage, recursive copies, indexing, iteration and bounds errors
 * [x] Implement object runtime - allocation and independent class-value copying
 * [x] Report arithmetic overflow, division by zero, and invalid clamp ranges
@@ -1143,7 +1144,7 @@ Adamantium must remain memory-safe.
 * [x] Generate returns
 * [x] Generate classes - runtime-backed field storage, method calls and independent copies
 * [x] Generate lists - allocation, copying, indexing, assignment and iteration through NASM
-* [x] Generate strings - read-only UTF-8 storage with pointer/length values
+* [x] Generate strings - character List literals with pointer/element-count values
 * [x] Generate scalar aliases and disconnection copies
 * [ ] Generate async support
 * [x] Generate runtime calls
@@ -1576,14 +1577,17 @@ The goal of this roadmap is to stabilize the current language and compiler befor
 
 ### 9. Complete string operations
 
-* [x] Define string runtime semantics - immutable UTF-8 pointer/byte-length values
+* [x] Define string runtime semantics - `String = List[char]` using generic List storage
 * [x] Implement string length - Unicode scalar count through `length` or `length()`
 * [x] Implement string comparison
 * [x] Implement string concatenation
-* [x] Implement string indexing rules - Unicode scalar indexes returning a string
+* [x] Implement string indexing rules - Unicode scalar indexes returning `char`
 * [x] Define UTF-8 behavior
 * [x] Add string runtime tests
 * [x] Add string code-generation tests
+
+* [x] Add Unicode scalar `char`, UTF-8 byte length, and extended grapheme length
+* [x] Add compact UTF-8 backing for mutable `List[char]` without changing generic List ownership
 
 ### 10. Complete runtime error handling
 

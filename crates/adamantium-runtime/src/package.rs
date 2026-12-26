@@ -43,8 +43,11 @@ fn package_result(bytes: &[u8], ty: Type) -> Result<Value, String> {
     }
     let text = std::str::from_utf8(bytes)
         .map_err(|error| format!("package returned non-UTF-8 output: {error}"))?;
-    if ty == Type::String {
+    if ty == Type::List(Type::CHAR_ID) {
         return Ok(types::managed_string(bytes.to_vec().into_boxed_slice()));
+    }
+    if ty == Type::Char {
+        return types::literal(text, ty);
     }
     let text = text.trim();
     if ty == Type::Bool {
@@ -104,11 +107,7 @@ pub unsafe extern "C" fn ad_package_call(request: *mut PackageCall) -> u32 {
         for index in 0..request.count as usize {
             let ty = Type::from_id(request.types[index]).ok_or("invalid package argument type")?;
             let value = request.arguments[index];
-            arguments.push(if ty == Type::String {
-                unsafe { value_text(value)? }
-            } else {
-                types::display(value, ty)?
-            });
+            arguments.push(types::display(value, ty)?);
         }
 
         let stdout = WritePipe::new(BoundedOutput::default());
@@ -379,7 +378,7 @@ mod package_tests {
     #[test]
     fn string_package_results_reject_invalid_utf8() {
         assert!(
-            package_result(b"\xff", Type::String)
+            package_result(b"\xff", Type::List(Type::CHAR_ID))
                 .unwrap_err()
                 .contains("UTF-8")
         );
@@ -405,7 +404,7 @@ mod package_tests {
                 arguments: [Value::default(); 8],
                 types: [0; 8],
                 count: 0,
-                result_type: Type::String.id(),
+                result_type: Type::List(Type::CHAR_ID).id(),
                 filesystem: 0,
                 reserved: 1,
                 output: Value::default(),
@@ -424,8 +423,11 @@ mod package_tests {
         assert_eq!(package_result(b"false", Type::Bool).unwrap().lo, 0);
         assert!(package_result(b"yes", Type::Bool).is_err());
         assert_eq!(package_result(b"", Type::None).unwrap(), Value::default());
-        let string = package_result(b"text\n", Type::String).unwrap();
-        assert_eq!(unsafe { value_text(string) }.unwrap(), "text\n");
+        let string = package_result(b"text\n", Type::List(Type::CHAR_ID)).unwrap();
+        assert_eq!(
+            types::display(string, Type::List(Type::CHAR_ID)).unwrap(),
+            "text\n"
+        );
     }
 }
 

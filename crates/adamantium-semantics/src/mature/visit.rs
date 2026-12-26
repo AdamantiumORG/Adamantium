@@ -74,7 +74,7 @@ pub fn visit_expression(e: &Expression, visitor: &mut impl Visitor) {
         | Kind::Test(_, a)
         | Kind::Convert(a)
         | Kind::Unwrap(a, _)
-        | Kind::StringLength(a, _)
+        | Kind::ListLength(a, _, _)
         | Kind::Field(a, _)
         | Kind::Dereference(a) => visit_expression(a, visitor),
         Kind::Binary(_, a, b)

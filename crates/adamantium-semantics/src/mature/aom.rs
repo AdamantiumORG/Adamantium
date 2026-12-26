@@ -124,7 +124,7 @@ pub fn independent_list(ty: Type) -> bool {
     fn tree(ty: Type) -> bool {
         match ty {
             Type::List(inner) => Type::from_id(inner).is_some_and(tree),
-            Type::Bool | Type::Enum(_) | Type::None => true,
+            Type::Char | Type::Bool | Type::Enum(_) | Type::None => true,
             ty => ty.numeric(),
         }
     }

@@ -25,3 +25,17 @@ fn formatting_preserves_numeric_separator_tokens() {
         assert!(adamantium_fmt::format_source(number).is_err(), "{number}");
     }
 }
+
+#[test]
+fn character_and_unicode_escape_literals_survive_formatting() {
+    let source =
+        r#"fun main(){let a:char='🔥';let b:char='\u{e8}';let text:String="e\u{301}";print(a);}"#;
+    let formatted = adamantium_fmt::format_source(source).unwrap();
+    assert!(formatted.contains("'🔥'"));
+    assert!(formatted.contains(r"'\u{e8}'"));
+    assert!(formatted.contains(r#""e\u{301}""#));
+    assert_eq!(
+        adamantium_fmt::format_source(&formatted).unwrap(),
+        formatted
+    );
+}

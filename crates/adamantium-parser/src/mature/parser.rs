@@ -308,6 +308,7 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
             continue;
         }
         if let Token::Word(name) = &tokens[index].0
+            && (index == 0 || tokens[index - 1].0 != Token::Symbol('.'))
             && let Some(template) = templates.iter().find(|template| &template.name == name)
         {
             if tokens
@@ -1023,6 +1024,7 @@ impl Parser<'_> {
                     .map_err(|_| position.error("integer literal is too large"))?,
             ),
             Token::String(value) => Expr::String(value.into_bytes()),
+            Token::Char(value) => Expr::Char(value),
             Token::Word(value) if value == "true" || value == "false" => {
                 Expr::Bool(value == "true")
             }
@@ -1327,7 +1329,7 @@ impl Parser<'_> {
                     Statement::Continue
                 }
             }
-            Token::Word(word) if word == "var" || word == "variable" => {
+            Token::Word(word) if word == "var" || word == "variable" || word == "let" => {
                 let changeable = if self.take_word("static") || self.take_word("stc") {
                     false
                 } else if self.take_word("ch") || self.take_word("changeable") {
@@ -1362,6 +1364,11 @@ impl Parser<'_> {
                     return Err(missing.error("expected a variable name before '='"));
                 }
                 let name = self.name()?;
+                let declared = if self.take(Token::Symbol(':')) {
+                    Some(self.type_name()?)
+                } else {
+                    None
+                };
                 self.symbol('=')?;
                 if let Some(target) = self.bare_function_target(&name) {
                     if !changeable {
@@ -1428,15 +1435,24 @@ impl Parser<'_> {
                     return Ok(Statement::Noop(None));
                 }
                 let value = self.expression(0)?;
-                let slot = self.bind(name, true, changeable, None, position)?;
+                let value = if let Some(ty) = declared {
+                    Expr::Annotated(Box::new(value), ty)
+                } else {
+                    value
+                };
+                let slot = self.bind(name, true, changeable, declared, position)?;
                 Statement::Assign(slot, value)
             }
             Token::Word(word) if word == "print" => {
-                self.symbol('.')?;
-                let newline = match self.next() {
-                    Token::Word(method) if method == "newline" => true,
-                    Token::Word(method) if method == "sameline" => false,
-                    _ => return Err(position.error("expected newline or sameline")),
+                let newline = if self.peek() == &Token::Symbol('(') {
+                    true
+                } else {
+                    self.symbol('.')?;
+                    match self.next() {
+                        Token::Word(method) if method == "newline" => true,
+                        Token::Word(method) if method == "sameline" => false,
+                        _ => return Err(position.error("expected newline or sameline")),
+                    }
                 };
                 self.symbol('(')?;
                 let output = Statement::Print(self.expression(0)?, newline);
@@ -1796,18 +1812,27 @@ impl Parser<'_> {
                 } else {
                     self.reject_access()?;
                     let slot = self.writable_variable(&name, position)?;
+                    let leading_operator = match self.peek() {
+                        Token::Symbol(c) => arithmetic_operator(*c),
+                        _ => None,
+                    };
+                    if leading_operator.is_some() {
+                        self.next();
+                    }
                     let equals = self.position();
                     self.symbol('=')?;
                     // Compound operators must be adjacent: =- differs from = -value.
                     let adjacent = self.position().line == equals.line
                         && self.position().column == equals.column + 1;
-                    let operator = match self.peek() {
+                    let operator = leading_operator.or_else(|| match self.peek() {
                         Token::Symbol(c) if adjacent => arithmetic_operator(*c),
                         _ => None,
-                    };
+                    });
                     let value = if let Some(operator) = operator {
                         self.variable(&name, true, position)?;
-                        self.next();
+                        if leading_operator.is_none() {
+                            self.next();
+                        }
                         Expr::Binary(
                             operator,
                             Box::new(Expr::Variable(slot)),
@@ -2108,16 +2133,18 @@ impl Parser<'_> {
                 } else {
                     ty
                 };
-                if matches!(
-                    inner,
-                    Type::Class(_)
-                        | Type::List(_)
-                        | Type::Enum(_)
-                        | Type::Task(_)
-                        | Type::Actor(_)
-                        | Type::Channel(_)
-                        | Type::None
-                ) {
+                if inner != Type::List(Type::CHAR_ID)
+                    && matches!(
+                        inner,
+                        Type::Class(_)
+                            | Type::List(_)
+                            | Type::Enum(_)
+                            | Type::Task(_)
+                            | Type::Actor(_)
+                            | Type::Channel(_)
+                            | Type::None
+                    )
+                {
                     return Err(self.position().error(format!(
                         "main parameter type {inner} cannot be read from the command line"
                     )));
@@ -2922,11 +2949,11 @@ pub fn parse_modules_with_report(
                 let previous = index.checked_sub(1).and_then(|i| tokens.get(i));
                 let before_previous = index.checked_sub(2).and_then(|i| tokens.get(i));
                 let variable_declaration = previous.is_some_and(|(token, _)| {
-                    matches!(token, Token::Word(word) if word == "var" || word == "variable")
+                    matches!(token, Token::Word(word) if word == "var" || word == "variable" || word == "let")
                 }) || (previous.is_some_and(|(token, _)| {
                     matches!(token, Token::Word(word) if matches!(word.as_str(), "ch" | "changeable" | "static" | "stc"))
                 }) && before_previous.is_some_and(|(token, _)| {
-                    matches!(token, Token::Word(word) if word == "var" || word == "variable")
+                    matches!(token, Token::Word(word) if word == "var" || word == "variable" || word == "let")
                 }));
                 if variable_declaration {
                     return Err(position.error(format!(
@@ -2947,10 +2974,11 @@ pub fn parse_modules_with_report(
                     .map(|value| &value.0);
                 let reference = match kind {
                     ExportKind::Function => {
-                        matches!(next, Some(Token::Symbol('(') | Token::Symbol('<')))
-                            || (matches!(next, Some(Token::Symbol(')')))
-                                && index >= 2
-                                && tokens[index - 2].0.is_word("$async_spawn"))
+                        !matches!(previous, Some(Token::Symbol('.')))
+                            && (matches!(next, Some(Token::Symbol('(') | Token::Symbol('<')))
+                                || (matches!(next, Some(Token::Symbol(')')))
+                                    && index >= 2
+                                    && tokens[index - 2].0.is_word("$async_spawn")))
                     }
                     ExportKind::Enum => {
                         matches!(next, Some(Token::Symbol('.')))
@@ -3037,7 +3065,10 @@ fn parse_tokens(
         enums: HashMap::new(),
         classes: HashMap::new(),
         traits: HashMap::new(),
-        type_aliases: HashMap::new(),
+        type_aliases: adamantium_types::prelude_aliases()
+            .into_iter()
+            .map(|(name, ty)| (name.to_owned(), ty))
+            .collect(),
         loop_depth: 0,
         try_depth: 0,
         lifecycle_hook: None,

@@ -6,6 +6,7 @@ pub(super) enum Token {
     Word(String),
     Number(String),
     String(String),
+    Char(char),
     Symbol(char),
     End,
 }

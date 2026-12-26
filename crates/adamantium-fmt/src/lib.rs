@@ -176,7 +176,7 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                     j = digits(j)?;
                 }
                 j
-            } else if c == '"' {
+            } else if c == '"' || c == '\'' {
                 let mut j = i + 1;
                 loop {
                     let Some(&(_, ch)) = chars.get(j) else {
@@ -184,7 +184,7 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                     };
                     j += 1;
                     match ch {
-                        '"' => break,
+                        ch if ch == c => break,
                         '\n' | '\r' => {
                             return Err(format!("{position} raw newline in string; use \\n"));
                         }
@@ -192,7 +192,7 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
                             let Some(&(_, escaped)) = chars.get(j) else {
                                 return Err(format!("{position} unterminated escape"));
                             };
-                            if !matches!(escaped, 'n' | 'r' | 't' | '0' | '\\' | '"') {
+                            if !matches!(escaped, 'n' | 'r' | 't' | '0' | '\\' | '"' | '\'' | 'u') {
                                 return Err(format!("{position} unsupported string escape"));
                             }
                             j += 1;
@@ -223,7 +223,7 @@ fn tokenize(source: &str) -> Result<Vec<Tok>, String> {
             Kind::Word(raw.to_string())
         } else if c.is_ascii_digit() {
             Kind::Number(raw.to_string())
-        } else if c == '"' {
+        } else if c == '"' || c == '\'' {
             Kind::Str(raw.to_string())
         } else {
             Kind::Sym(c)

@@ -91,7 +91,7 @@ fn rewrite_expression(e: &mut Expression, rewrite: &mut impl FnMut(&mut Expressi
         | Kind::Test(_, a)
         | Kind::Convert(a)
         | Kind::Unwrap(a, _)
-        | Kind::StringLength(a, _)
+        | Kind::ListLength(a, _, _)
         | Kind::Field(a, _)
         | Kind::Dereference(a) => rewrite_expression(a, rewrite),
         Kind::Binary(_, a, b)

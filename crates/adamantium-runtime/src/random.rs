@@ -57,6 +57,26 @@ pub unsafe fn evaluate(r: &Request, ty: Type) -> Result<Value, String> {
                     Ok(r.a)
                 };
             }
+            if ty == Type::Char && r.operation == 1103 {
+                return types::operation(
+                    15,
+                    Type::List(Type::CHAR_ID),
+                    r.a,
+                    Value {
+                        lo: below(n as u128) as u64,
+                        hi: 0,
+                    },
+                    Value::default(),
+                );
+            }
+            if ty == Type::List(Type::CHAR_ID) && r.operation == 1104 {
+                let mut values =
+                    types::with_characters(r.a, |text| text.chars().collect::<Vec<_>>())?;
+                for i in (1..n).rev() {
+                    values.swap(i, below((i + 1) as u128) as usize);
+                }
+                return Ok(types::character_list(values.into_iter().collect()));
+            }
             let values = unsafe { std::slice::from_raw_parts(r.a.lo as *const Value, n) };
             if r.operation == 1103 {
                 return Ok(values[below(n as u128) as usize]);

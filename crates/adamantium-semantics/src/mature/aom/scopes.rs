@@ -8,8 +8,7 @@ use visit::{Visitor, visit_block};
 pub fn heap(ty: Type) -> bool {
     matches!(
         ty,
-        Type::String
-            | Type::List(_)
+        Type::List(_)
             | Type::Class(_)
             | Type::Optional(_)
             | Type::Task(_)
@@ -526,7 +525,7 @@ pub fn worker_image(program: &super::super::Program, ownership: bool) -> Vec<u8>
                 | Kind::Test(_, a)
                 | Kind::Convert(a)
                 | Kind::Unwrap(a, _)
-                | Kind::StringLength(a, _)
+                | Kind::ListLength(a, _, _)
                 | Kind::Field(a, _)
                 | Kind::Dereference(a) => self.expression(a),
                 Kind::Binary(_, a, b)
@@ -858,7 +857,7 @@ mod tests {
     fn rejects_all_unproved_escape_and_lifecycle_paths() {
         for (source, reason) in [
             (
-                "fun main() { var x=List[\"old\"]; for i in 0..2 { x=List[\"new\"]; } print.newline(x); }",
+                "class Item(pub value:int) {} fun main() { var x=List[Item(value=0)]; for i in 0..2 { x=List[Item(value=i)]; } print.newline(x); }",
                 "heap assignment can escape",
             ),
             (
@@ -908,10 +907,10 @@ mod escape_tests {
     fn recursive_shared_replacement_requires_a_bounded_reclamation_proof() {
         checked("class Node(pub &next:Node,pub id:int) { fun __new__() { if self.id==0 { self.next=Node(next=self,id=1); } } } fun main() { var node=Node(next=None,id=0); }").unwrap();
         for source in [
-            "class C(pub data:List[string]) {} fun update(c:C,n:int) r:None { c.data=List[\"new\"]; if n>0 { update(c,n-1); } } fun main() { var c=C(data=List[\"old\"]); update(c,4); }",
-            "class C(pub data:List[string]) {} fun write(c:C) r:None { c.data=List[\"new\"]; } fun left(c:C,n:int) r:None { write(c); if n>0 { right(c,n-1); } } fun right(c:C,n:int) r:None { left(c,n); } fun main() { var c=C(data=List[\"old\"]); left(c,4); }",
-            "fun update(items:List[List[string]],n:int) r:None { items[0]=List[\"new\"]; if n>0 { update(items,n-1); } } fun main() { var items=List[List[\"old\"]]; update(items,4); }",
-            "class Target(pub values:List[string]) {} class Builder(pub &target:Target,pub n:int) { fun __new__() { self.target.values=List[\"new\"]; if self.n>0 { var child=Builder(target=self.target,n=self.n-1); } } } fun main() { var target=Target(values=List[\"old\"]); var builder=Builder(target=target,n=4); }",
+            "class Item(pub value:string) {} class C(pub data:List[Item]) {} fun update(c:C,n:int) r:None { c.data=List[Item(value=\"new\")]; if n>0 { update(c,n-1); } } fun main() { var c=C(data=List[Item(value=\"old\")]); update(c,4); }",
+            "class Item(pub value:string) {} class C(pub data:List[Item]) {} fun write(c:C) r:None { c.data=List[Item(value=\"new\")]; } fun left(c:C,n:int) r:None { write(c); if n>0 { right(c,n-1); } } fun right(c:C,n:int) r:None { left(c,n); } fun main() { var c=C(data=List[Item(value=\"old\")]); left(c,4); }",
+            "class Item(pub value:string) {} fun update(items:List[List[Item]],n:int) r:None { items[0]=List[Item(value=\"new\")]; if n>0 { update(items,n-1); } } fun main() { var items=List[List[Item(value=\"old\")]]; update(items,4); }",
+            "class Item(pub value:string) {} class Target(pub values:List[Item]) {} class Builder(pub &target:Target,pub n:int) { fun __new__() { self.target.values=List[Item(value=\"new\")]; if self.n>0 { var child=Builder(target=self.target,n=self.n-1); } } } fun main() { var target=Target(values=List[Item(value=\"old\")]); var builder=Builder(target=target,n=4); }",
         ] {
             let error = checked(source).unwrap_err();
             assert!(error.contains("bounded reclamation proof"), "{error}");
@@ -1026,7 +1025,7 @@ mod escape_tests {
         )
         .unwrap();
         for source in [
-            "fun main() { var x=List[\"old\"]; for i in 0..10 { x[0]=\"new\"; } }",
+            "class Item(pub value:int) {} fun main() { var x=List[Item(value=0)]; for i in 0..10 { x[0]=Item(value=i); } }",
             "fun main() { var x=List[List[1]]; var held=x:Optional[List[List[int]]]; for i in 0..10 { x[0]=List[i]; } print.newline(held); }",
             "fun main() { var x=List[List[1]]; for row in x[0] { x[0]=List[row]; } }",
         ] {

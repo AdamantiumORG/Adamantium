@@ -4,7 +4,6 @@ use adamantium_diagnostics::{Applicability, Renderer};
 #[test]
 fn foreign_declarations_offer_precise_reviewable_edits() {
     for (source, foreign, replacement) in [
-        ("let count = 10;", "let", "var"),
         ("fn calculate() {}", "fn", "fun"),
         ("def calculate():\n    pass", "def", "fun"),
         ("public class Counter() {}", "public", "pub"),
@@ -59,7 +58,7 @@ fn valid_names_literals_comments_and_ambiguous_patterns_are_untouched() {
 
 #[test]
 fn multiple_languages_preserve_indentation_unicode_and_colored_diffs() {
-    let source = "// café\nfun main(){\n    let first = 1;\n    local second = 2;\n}";
+    let source = "// café\nfun main(){\n    auto first = 1;\n    local second = 2;\n}";
     let diagnostics = frontend_diagnostics(source);
     let foreign = diagnostics
         .iter()
@@ -68,7 +67,7 @@ fn multiple_languages_preserve_indentation_unicode_and_colored_diffs() {
     assert_eq!(foreign.len(), 2);
     let rendered = Renderer::new("main.ad", source, true).render(foreign[0]);
     assert!(
-        rendered.contains("\x1b[31m   -     let first = 1;"),
+        rendered.contains("\x1b[31m   -     auto first = 1;"),
         "{rendered}"
     );
     assert!(
@@ -93,7 +92,7 @@ fn disabling_foreign_hints_preserves_ordinary_errors() {
 
 #[test]
 fn comments_between_declaration_tokens_do_not_change_detection() {
-    let source = "let /* name */ count = 1;";
+    let source = "local /* name */ count = 1;";
     let diagnostic = frontend_diagnostics(source)
         .into_iter()
         .find(|d| d.code == "E114")

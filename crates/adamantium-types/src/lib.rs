@@ -44,7 +44,8 @@ pub enum PrimitiveType {
     Int,
     Float,
     Unsigned,
-    String,
+    Char,
+    List(u32),
     None,
 }
 
@@ -52,7 +53,9 @@ pub fn infer_literal(text: &str) -> PrimitiveType {
     if text == "None" {
         PrimitiveType::None
     } else if text.starts_with('"') {
-        PrimitiveType::String
+        PrimitiveType::List(Type::CHAR_ID)
+    } else if text.starts_with('\'') {
+        PrimitiveType::Char
     } else if text.contains('.') {
         PrimitiveType::Float
     } else {
@@ -73,7 +76,7 @@ pub enum Type {
     F32,
     F64,
     F128,
-    String,
+    Char,
     Bool,
     None,
     Enum(u32),
@@ -87,10 +90,11 @@ pub enum Type {
 }
 
 impl Type {
+    pub const CHAR_ID: u32 = 16 << 3;
     pub fn wide_optional_value(self) -> bool {
         matches!(
             self,
-            Self::String | Self::F128 | Self::Class(_) | Self::List(_) | Self::Optional(_)
+            Self::F128 | Self::Class(_) | Self::List(_) | Self::Optional(_)
         )
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -106,7 +110,7 @@ impl Type {
             "f32" => Self::F32,
             "f64" | "float" => Self::F64,
             "f128" => Self::F128,
-            "string" => Self::String,
+            "char" => Self::Char,
             "bool" => Self::Bool,
             "None" => Self::None,
             _ => return None,
@@ -138,7 +142,7 @@ impl Type {
             9 => Self::F32,
             10 => Self::F64,
             11 => Self::F128,
-            12 => Self::String,
+            16 => Self::Char,
             13 => Self::Bool,
             14 => Self::None,
             payload if payload & 15 == 15 => {
@@ -162,7 +166,7 @@ impl Type {
             Self::F32 => 9 << 3,
             Self::F64 => 10 << 3,
             Self::F128 => 11 << 3,
-            Self::String => 12 << 3,
+            Self::Char => Self::CHAR_ID,
             Self::Bool => 13 << 3,
             Self::None => 14 << 3,
             Self::Enum(id) => (id << 3) | 1,
@@ -237,19 +241,63 @@ impl std::fmt::Display for Type {
             Self::F32 => "f32",
             Self::F64 => "f64",
             Self::F128 => "f128",
-            Self::String => "string",
+            Self::Char => "char",
             Self::Bool => "bool",
             Self::None => "None",
             Self::Enum(_) => "enum",
             Self::Class(_) => "class",
             Self::Optional(_) => "optional",
-            Self::List(_) => "List",
+            Self::List(inner) => {
+                return write!(f, "List[{}]", Self::from_id(*inner).ok_or(std::fmt::Error)?);
+            }
             Self::Offset(_) => "offset",
             Self::Task(_) => "Task",
             Self::Actor(_) => "Actor",
             Self::Channel(_) => "Channel",
         })
     }
+}
+
+/// Type aliases supplied by the implicit standard prelude.
+pub fn prelude_aliases() -> [(&'static str, Type); 2] {
+    [
+        ("String", Type::List(Type::CHAR_ID)),
+        ("string", Type::List(Type::CHAR_ID)),
+    ]
+}
+
+/// Resolve built-in types and ordinary prelude aliases in boundary schemas.
+pub fn prelude_type(name: &str) -> Option<Type> {
+    fn resolve(name: &str, depth: usize) -> Option<Type> {
+        if depth > 10 {
+            return None;
+        }
+        let name = name.trim();
+        if let Some(ty) = Type::parse(name) {
+            return Some(ty);
+        }
+        if let Some((_, ty)) = prelude_aliases()
+            .into_iter()
+            .find(|(alias, _)| *alias == name)
+        {
+            return Some(ty);
+        }
+        for (prefix, optional) in [("List[", false), ("Optional[", true)] {
+            if let Some(inner) = name.strip_prefix(prefix).and_then(|s| s.strip_suffix(']')) {
+                let inner = resolve(inner, depth + 1)?;
+                if inner.id() > u32::MAX >> 3 {
+                    return None;
+                }
+                return Some(if optional {
+                    Type::Optional(inner.id())
+                } else {
+                    Type::List(inner.id())
+                });
+            }
+        }
+        None
+    }
+    resolve(name, 0)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -300,6 +348,17 @@ fn float_literal<F: Float>(text: &str) -> Result<Value, String> {
     Ok(Value::from_bits(result.value.to_bits()))
 }
 pub fn literal(text: &str, ty: Type) -> Result<Value, String> {
+    if ty == Type::Char {
+        let mut scalars = text.chars();
+        let c = scalars
+            .next()
+            .filter(|_| scalars.next().is_none())
+            .ok_or("char requires exactly one Unicode Scalar Value")?;
+        return Ok(Value {
+            lo: c as u32 as u64,
+            hi: 0,
+        });
+    }
     if ty.integer() {
         return integer(
             text.parse::<i128>()
@@ -393,22 +452,7 @@ pub fn operation(op: u32, ty: Type, a: Value, b: Value, c: Value) -> Result<Valu
                 }
             };
             let (a, b) = (payload(a)?, payload(b)?);
-            if inner == Type::String {
-                let text = |value: Value| -> Result<&str, String> {
-                    if value.hi == 0 {
-                        return Ok("");
-                    }
-                    if value.lo == 0 {
-                        return Err("invalid string pointer".into());
-                    }
-                    // SAFETY: live string Values retain readable backing storage.
-                    let bytes = unsafe {
-                        std::slice::from_raw_parts(value.lo as *const u8, value.hi as usize)
-                    };
-                    std::str::from_utf8(bytes).map_err(|_| "string contains invalid UTF-8".into())
-                };
-                text(a)? == text(b)?
-            } else if matches!(inner, Type::Class(_) | Type::List(_)) {
+            if matches!(inner, Type::Class(_)) {
                 a == b
             } else {
                 operation(7, inner, a, b, Value::default())?.lo != 0
@@ -416,6 +460,26 @@ pub fn operation(op: u32, ty: Type, a: Value, b: Value, c: Value) -> Result<Valu
         };
         return Ok(Value {
             lo: (if op == 7 { same } else { !same }) as u64,
+            hi: 0,
+        });
+    }
+    if let Type::List(inner) = ty {
+        return list_operation(op, inner, a, b, c);
+    }
+    if ty == Type::Char {
+        let a = scalar(a)?;
+        let b = scalar(b)?;
+        let result = match op {
+            7 => a == b,
+            8 => a != b,
+            9 => a < b,
+            10 => a <= b,
+            11 => a > b,
+            12 => a >= b,
+            _ => return Err("invalid char operation".into()),
+        };
+        return Ok(Value {
+            lo: result as u64,
             hi: 0,
         });
     }
@@ -496,17 +560,9 @@ pub unsafe fn collect_optional_storage(roots: &[Value]) {
             // SAFETY: registered aggregate storage is live and users are quiescent.
             pending.extend(unsafe { fields.as_ref() }.iter().map(|value| value.lo));
         }
-        if let Some((&base, bytes)) = storage.strings.range(..=pointer).next_back()
-            && pointer - base <= bytes.0.len() as u64
-        {
-            reachable.insert(base);
-        }
     }
     storage
         .values
-        .retain(|pointer, _| reachable.contains(pointer));
-    storage
-        .strings
         .retain(|pointer, _| reachable.contains(pointer));
     storage
         .objects
@@ -568,7 +624,6 @@ struct OptionalStorage {
     owners: HashMap<(AllocationKind, u64), AllocationOwner>,
     resources: HashMap<u64, std::sync::Arc<dyn std::any::Any + Send + Sync>>,
     values: HashMap<u64, OwnedAllocation<Value>>,
-    strings: std::collections::BTreeMap<u64, OwnedAllocation<[u8]>>,
     objects: std::collections::BTreeMap<u64, OwnedAllocation<[Value]>>,
 }
 
@@ -600,7 +655,7 @@ impl OptionalStorage {
         }
         self.allocations += 1;
         let live_before_allocations =
-            (self.values.len() + self.objects.len() + self.strings.len() + self.resources.len())
+            (self.values.len() + self.objects.len() + self.resources.len())
                 .saturating_sub(self.allocations);
         COLLECTION_DUE.store(
             self.allocations >= 256.max(live_before_allocations),
@@ -613,7 +668,6 @@ impl OptionalStorage {
 enum AllocationKind {
     Resource,
     Value,
-    String,
     Object,
 }
 
@@ -1004,14 +1058,6 @@ pub unsafe fn leave_owned_scope(marker: usize) {
                         .remove(&pointer);
                     drop(value);
                 }
-                AllocationKind::String => {
-                    let value = OPTIONAL_STORAGE
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .strings
-                        .remove(&pointer);
-                    drop(value);
-                }
                 AllocationKind::Object => {
                     let value = OPTIONAL_STORAGE
                         .lock()
@@ -1064,6 +1110,7 @@ pub unsafe fn transfer_owned_typed_value(
     let mut visited = Vec::new();
     while let Some((value, ty)) = pending.pop() {
         let identity = match ty {
+            Type::List(Type::CHAR_ID) => Some((AllocationKind::Resource, value.lo)),
             Type::Class(_) | Type::List(_) => Some((AllocationKind::Object, value.lo)),
             Type::Optional(_) if value.hi == 2 => Some((AllocationKind::Value, value.lo)),
             _ => None,
@@ -1096,6 +1143,10 @@ pub unsafe fn transfer_owned_typed_value(
                     None
                 }
             }
+            Type::List(Type::CHAR_ID) => storage
+                .resources
+                .contains_key(&value.lo)
+                .then_some((AllocationKind::Resource, value.lo)),
             Type::List(inner) => {
                 if let Some(fields) = storage.objects.get(&value.lo) {
                     let fields = unsafe { fields.as_ref() };
@@ -1121,12 +1172,6 @@ pub unsafe fn transfer_owned_typed_value(
                     None
                 }
             }
-            Type::String => storage
-                .strings
-                .range(..=value.lo)
-                .next_back()
-                .filter(|(base, bytes)| value.lo - **base <= bytes.0.len() as u64)
-                .map(|(&base, _)| (AllocationKind::String, base)),
             Type::Task(_) | Type::Actor(_) | Type::Channel(_) => storage
                 .resources
                 .contains_key(&value.lo)
@@ -1201,10 +1246,6 @@ pub unsafe fn transfer_owned_value(value: Value, destination: usize) -> OwnedTra
                 || pointer - base < (fields.0.len() * std::mem::size_of::<Value>()) as u64)
         {
             Some((AllocationKind::Object, base))
-        } else if let Some((&base, bytes)) = storage.strings.range(..=pointer).next_back()
-            && pointer - base <= bytes.0.len() as u64
-        {
-            Some((AllocationKind::String, base))
         } else {
             None
         };
@@ -1507,10 +1548,30 @@ pub unsafe fn release_owned_list(value: Value, ty: Type) {
     let mut seen = std::collections::HashSet::new();
     let mut records = Vec::new();
     let mut arrays = Vec::new();
+    let mut resources = Vec::new();
     let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
     while let Some((value, ty)) = pending.pop() {
         let Type::List(inner) = ty else { continue };
         if value.lo == 0 || !seen.insert(value.lo) {
+            continue;
+        }
+        if inner == Type::CHAR_ID {
+            let owner = storage
+                .owners
+                .remove(&(AllocationKind::Resource, value.lo))
+                .expect("character List must have an allocation owner");
+            resources.push(
+                storage
+                    .resources
+                    .remove(&value.lo)
+                    .expect("character List storage must be live"),
+            );
+            records.push((
+                owner.scope,
+                value.lo,
+                owner.generation,
+                AllocationKind::Resource,
+            ));
             continue;
         }
         let Some(array) = storage.objects.get(&value.lo) else {
@@ -1537,26 +1598,30 @@ pub unsafe fn release_owned_list(value: Value, ty: Type) {
             "List storage cannot carry a class destructor"
         );
         arrays.push(storage.objects.remove(&value.lo).expect("checked array"));
-        records.push((owner.scope, value.lo, owner.generation));
+        records.push((
+            owner.scope,
+            value.lo,
+            owner.generation,
+            AllocationKind::Object,
+        ));
     }
     drop(storage);
     OWNED_SCOPES.with_borrow_mut(|scopes| {
-        for (scope, pointer, generation) in records {
+        for (scope, pointer, generation, kind) in records {
             scopes[scope].retain(|record| {
-                record.kind != AllocationKind::Object
-                    || record.pointer != pointer
-                    || record.generation != generation
+                record.kind != kind || record.pointer != pointer || record.generation != generation
             });
         }
     });
     drop(arrays);
+    drop(resources);
 }
 
 /// Number of live backing owners, for reclamation tests and host diagnostics.
 /// This includes compatibility-mode allocations outside ownership scopes.
 pub fn live_storage_allocations() -> usize {
     let storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
-    storage.values.len() + storage.objects.len() + storage.strings.len() + storage.resources.len()
+    storage.values.len() + storage.objects.len() + storage.resources.len()
 }
 
 // Updated under the heap lock; scalar-only safepoints need only an atomic load.
@@ -1629,18 +1694,242 @@ pub fn optional_string(bytes: Box<[u8]>) -> Value {
     boxed_optional(managed_string(bytes))
 }
 
-/// Owns string bytes, including backing storage referenced by string slices.
+/// Construct the UTF-8-backed specialization of List[char].
+/// Invalid UTF-8 must be rejected at external boundaries with `string_from_utf8`.
 pub fn managed_string(bytes: Box<[u8]>) -> Value {
-    let length = bytes.len();
-    let bytes = OwnedAllocation::new(bytes);
-    let value = Value {
-        lo: bytes.0.as_ptr() as *mut u8 as u64,
-        hi: length as u64,
-    };
-    let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
-    storage.strings.insert(value.lo, bytes);
-    storage.record_allocation(AllocationKind::String, value.lo);
+    character_list(
+        String::from_utf8(bytes.into_vec()).expect("managed_string requires validated UTF-8"),
+    )
+}
+
+pub fn string_from_utf8(bytes: &[u8]) -> Result<Value, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "string contains invalid UTF-8")?;
+    Ok(character_list(text.to_owned()))
+}
+
+/// Construct the UTF-8 specialization of List[char], using the ordinary resource
+/// registry and exactly the same scope transfer and retirement rules as Lists.
+pub fn character_list(text: String) -> Value {
+    let length = text.chars().count() as u64;
+    let mut value = managed_resource(std::sync::Mutex::new(CharacterBuffer {
+        text,
+        cursor: (0, 0),
+    }));
+    value.hi = length;
     value
+}
+
+struct CharacterBuffer {
+    text: String,
+    // A decoding hint only: mutation resets it; indexing semantics never depend on it.
+    cursor: (u64, usize),
+}
+impl CharacterBuffer {
+    fn index(&mut self, index: u64) -> Option<(usize, char)> {
+        let (scalar, byte) = if index >= self.cursor.0 {
+            self.cursor
+        } else {
+            (0, 0)
+        };
+        let delta = usize::try_from(index - scalar).ok()?;
+        let (offset, character) = self.text[byte..].char_indices().nth(delta)?;
+        let start = byte + offset;
+        self.cursor = (index + 1, start + character.len_utf8());
+        Some((start, character))
+    }
+}
+type CharacterStorage = (u8, std::sync::Mutex<CharacterBuffer>);
+fn character_storage(value: Value) -> Result<std::sync::Arc<CharacterStorage>, String> {
+    OPTIONAL_STORAGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .resources
+        .get(&value.lo)
+        .cloned()
+        .and_then(|v| v.downcast::<CharacterStorage>().ok())
+        .ok_or_else(|| "invalid List pointer".into())
+}
+
+/// Read UTF-8 without manufacturing a borrowed string with an unbounded lifetime.
+pub fn with_characters<T>(value: Value, read: impl FnOnce(&str) -> T) -> Result<T, String> {
+    if value.lo == 0 && value.hi == 0 {
+        return Ok(read(""));
+    }
+    let storage = character_storage(value)?;
+    let text = storage.1.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(read(&text.text))
+}
+
+fn character_operation(op: u32, a: Value, b: Value, c: Value) -> Result<Value, String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let number = |n: usize| Value {
+        lo: n as u64,
+        hi: 0,
+    };
+    match op {
+        19 => {
+            if a.hi == 0 {
+                return string_from_utf8(&[]);
+            }
+            if a.lo == 0 {
+                return Err("invalid UTF-8 input pointer".into());
+            }
+            // SAFETY: this operation is reserved for compiler-emitted readable UTF-8 data.
+            string_from_utf8(unsafe {
+                std::slice::from_raw_parts(a.lo as *const u8, a.hi as usize)
+            })
+        }
+        20 => {
+            let capacity = usize::try_from(a.lo)
+                .ok()
+                .and_then(|n| n.checked_mul(4))
+                .ok_or("character List capacity overflow")?;
+            Ok(character_list(String::with_capacity(capacity)))
+        }
+        21 => {
+            let scalar = scalar(b)?;
+            let storage = character_storage(a)?;
+            storage
+                .1
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .text
+                .push(scalar);
+            Ok(Value { hi: a.hi + 1, ..a })
+        }
+        22 => with_characters(a, |s| character_list(s.to_owned())),
+        14 => with_characters(a, |_| number(a.hi as usize)),
+        15 => {
+            let storage = character_storage(a)?;
+            let mut buffer = storage.1.lock().unwrap_or_else(|e| e.into_inner());
+            buffer
+                .index(b.lo)
+                .map(|(_, c)| Value {
+                    lo: c as u32 as u64,
+                    hi: 0,
+                })
+                .ok_or_else(|| format!("List index {} is out of bounds for length {}", b.lo, a.hi))
+        }
+        16 => with_characters(a, |s| number(s.len())),
+        17 => with_characters(a, |s| number(s.graphemes(true).count())),
+        18 => {
+            let scalar = scalar(c)?;
+            let storage = character_storage(a)?;
+            let mut text = storage.1.lock().unwrap_or_else(|e| e.into_inner());
+            let (start, old) = text.index(b.lo).ok_or_else(|| {
+                format!("List index {} is out of bounds for length {}", b.lo, a.hi)
+            })?;
+            text.text.replace_range(
+                start..start + old.len_utf8(),
+                scalar.encode_utf8(&mut [0; 4]),
+            );
+            text.cursor = (0, 0);
+            Ok(a)
+        }
+        0 | 7..=12 => {
+            // Lock in address order, including self-comparison, to prevent deadlock.
+            if a.lo == 0 && a.hi == 0 {
+                return with_characters(b, |right| character_binary(op, "", right));
+            }
+            if b.lo == 0 && b.hi == 0 {
+                return with_characters(a, |left| character_binary(op, left, ""));
+            }
+            let left = character_storage(a)?;
+            let right = character_storage(b)?;
+            if a.lo == b.lo {
+                let text = left.1.lock().unwrap_or_else(|e| e.into_inner());
+                return Ok(character_binary(op, &text.text, &text.text));
+            }
+            let (first, second) = if a.lo < b.lo {
+                (&left, &right)
+            } else {
+                (&right, &left)
+            };
+            let first = first.1.lock().unwrap_or_else(|e| e.into_inner());
+            let second = second.1.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(if a.lo < b.lo {
+                character_binary(op, &first.text, &second.text)
+            } else {
+                character_binary(op, &second.text, &first.text)
+            })
+        }
+        _ => Err("invalid character List operation".into()),
+    }
+}
+
+fn character_binary(op: u32, left: &str, right: &str) -> Value {
+    if op == 0 {
+        let mut text = String::with_capacity(left.len() + right.len());
+        text.push_str(left);
+        text.push_str(right);
+        return character_list(text);
+    }
+    let order = left.cmp(right);
+    Value {
+        lo: match op {
+            7 => order.is_eq(),
+            8 => order.is_ne(),
+            9 => order.is_lt(),
+            10 => order.is_le(),
+            11 => order.is_gt(),
+            _ => order.is_ge(),
+        } as u64,
+        hi: 0,
+    }
+}
+
+/// Validate the complete 32-bit Unicode scalar payload, including its tag word.
+pub fn scalar(value: Value) -> Result<char, String> {
+    if value.hi != 0 {
+        return Err("invalid Unicode Scalar Value".into());
+    }
+    u32::try_from(value.lo)
+        .ok()
+        .and_then(char::from_u32)
+        .ok_or_else(|| "invalid Unicode Scalar Value".into())
+}
+
+fn list_values(value: Value) -> Result<&'static [Value], String> {
+    if value.hi == 0 {
+        return Ok(&[]);
+    }
+    if value.lo == 0 {
+        return Err("invalid List pointer".into());
+    }
+    let length = usize::try_from(value.hi).map_err(|_| "List length exceeds address space")?;
+    // SAFETY: native Values are live compiler-checked aggregates at this boundary.
+    Ok(unsafe { std::slice::from_raw_parts(value.lo as *const Value, length) })
+}
+
+fn list_operation(op: u32, inner: u32, a: Value, b: Value, c: Value) -> Result<Value, String> {
+    if inner == Type::CHAR_ID {
+        return character_operation(op, a, b, c);
+    }
+    let ty = Type::from_id(inner).ok_or("invalid List element type")?;
+    let left = list_values(a)?;
+    if op == 14 {
+        return Ok(Value {
+            lo: left.len() as u64,
+            hi: 0,
+        });
+    }
+    let right = list_values(b)?;
+    if matches!(op, 7 | 8) {
+        let mut equal = left.len() == right.len();
+        if equal {
+            for (a, b) in left.iter().zip(right) {
+                if operation(7, ty, *a, *b, Value::default())?.lo == 0 {
+                    equal = false;
+                    break;
+                }
+            }
+        }
+        return Ok(Value {
+            lo: (if op == 7 { equal } else { !equal }) as u64,
+            hi: 0,
+        });
+    }
+    Err("invalid List operation".into())
 }
 
 /// Owns aggregate storage so collection can follow optional values in fields.
@@ -1676,6 +1965,17 @@ pub fn convert(value: Value, from: Type, to: Type) -> Result<Value, String> {
                 hi: 1,
             });
         }
+    }
+    if to == Type::Char && from.integer() {
+        let value = Value {
+            lo: u64::try_from(value.integer(from)).map_err(|_| "invalid Unicode Scalar Value")?,
+            hi: 0,
+        };
+        scalar(value)?;
+        return Ok(value);
+    }
+    if from == Type::Char && to.integer() {
+        return integer(scalar(value)? as u32 as i128, to);
     }
     if from.integer() && to.integer() {
         return integer(value.integer(from), to);
@@ -1734,41 +2034,25 @@ fn display_into(value: Value, ty: Type, output: &mut String) -> Result<(), Strin
         Type::F32 => write!(output, "{}", f32::from_bits(value.lo as u32)).unwrap(),
         Type::F64 => write!(output, "{}", f64::from_bits(value.lo)).unwrap(),
         Type::F128 => write!(output, "{}", Quad::from_bits(value.bits())).unwrap(),
-        Type::String => {
-            if value.lo == 0 && value.hi == 0 {
-                return Ok(());
-            }
-            if value.lo == 0 {
-                return Err("invalid string pointer".into());
-            }
-            let bytes =
-                unsafe { std::slice::from_raw_parts(value.lo as *const u8, value.hi as usize) };
-            output.push_str(&String::from_utf8_lossy(bytes));
-        }
+        Type::Char => output.push(scalar(value)?),
         Type::Bool => output.push_str(if value.lo == 0 { "false" } else { "true" }),
         Type::None => output.push_str("None"),
         Type::Enum(_) => write!(output, "{}", value.lo).unwrap(),
         Type::Class(_) => output.push_str("<object>"),
+        Type::List(Type::CHAR_ID) => {
+            with_characters(value, |text| output.push_str(text))?;
+        }
         Type::List(inner) => {
-            if value.lo == 0 && value.hi == 0 {
-                output.push_str("[]");
-            } else {
-                if value.lo == 0 {
-                    return Err("invalid List pointer".into());
+            let inner = Type::from_id(inner).ok_or("invalid List element type")?;
+            let values = list_values(value)?;
+            output.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    output.push_str(", ");
                 }
-                let inner = Type::from_id(inner).ok_or("invalid List element type")?;
-                let values = unsafe {
-                    std::slice::from_raw_parts(value.lo as *const Value, value.hi as usize)
-                };
-                output.push('[');
-                for (index, value) in values.iter().enumerate() {
-                    if index != 0 {
-                        output.push_str(", ");
-                    }
-                    display_into(*value, inner, output)?;
-                }
-                output.push(']');
+                display_into(*value, inner, output)?;
             }
+            output.push(']');
         }
         Type::Optional(inner) => {
             if value.hi == 0 {

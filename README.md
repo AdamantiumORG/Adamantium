@@ -57,6 +57,11 @@ semantics from this backend. The portable C11 backend uses the same typed IR
 and delegates instruction selection and the platform ABI to Clang/GCC. See the
 [compiler architecture](docs/compiler/architecture.md) for the phase boundaries.
 
+Character and string types: `char` is one Unicode Scalar Value; `String` (and
+legacy `string`) is an ordinary alias for `List[char]`. String literals, scalar
+iteration, UTF-8 byte lengths, and extended grapheme lengths are described in
+[Types](docs/language/types.md#characters-and-strings).
+
 ## Why Adamantium?
 
 Why build another programming language? Adamantium explores a space between

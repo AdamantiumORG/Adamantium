@@ -58,7 +58,9 @@ fn assembly_for(program: &Program, entry: &str, os: OperatingSystem) -> Option<S
     for instruction in &function.instructions {
         match instruction {
             Instruction::Noop => {}
-            Instruction::Print(expression, newline) if expression.ty == Type::String => {
+            Instruction::Print(expression, newline)
+                if expression.ty == Type::List(Type::CHAR_ID) =>
+            {
                 let Kind::String(bytes) = &expression.kind else {
                     return None;
                 };

@@ -1,0 +1,10 @@
+fun main() {
+    let text:String = "Caffè🔥";
+    assert(text.length() == 6);
+    assert(text.byte_length() == 10);
+    assert(text.grapheme_length() == 6);
+    for character in text { print(character); }
+    let decomposed:List[char] = "e\u{301}";
+    assert(decomposed.length() == 2);
+    assert(decomposed.grapheme_length() == 1);
+}

@@ -1255,11 +1255,11 @@ fun main() {
 fn ownership_mode_rejects_unproved_lifetimes_and_shared_replacement() {
     for (index, (source, expected)) in [
         (
-            "fun main() { var x=List[\"old\"]; for i in 0..2 { x=List[\"new\"]; } print.newline(x); }",
+            "class Item(pub value:int) {} fun main() { var x=List[Item(value=0)]; for i in 0..2 { x=List[Item(value=i)]; } print.newline(x); }",
             "heap assignment can escape",
         ),
         (
-            "fun main() { var x=List[\"old\"]; for i in 0..2 { x=List[\"new\"]; } print.newline(x); }",
+            "class Item(pub value:int) {} fun main() { var x=List[Item(value=0)]; for i in 0..2 { x=List[Item(value=i)]; } print.newline(x); }",
             "heap assignment can escape",
         ),
     ]

@@ -110,8 +110,8 @@ impl Checker<'_> {
                     "await" => Type::from_id(inner).ok_or("invalid Task result")?,
                     "cancel" => Type::None,
                     "is_finished" => Type::Bool,
-                    "state" => Type::String,
-                    _ => Type::Optional(Type::String.id()),
+                    "state" => Type::List(Type::CHAR_ID),
+                    _ => Type::Optional(Type::List(Type::CHAR_ID).id()),
                 }
             }
             "spawn_class" => {

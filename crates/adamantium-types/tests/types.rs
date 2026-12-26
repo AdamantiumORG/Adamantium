@@ -7,7 +7,7 @@ fn infers_default_integer() {
 }
 
 #[test]
-fn displays_nested_lists_optionals_and_lossy_strings() {
+fn displays_nested_lists_optionals_and_unicode_strings() {
     use adamantium_types::{Type, Value, display};
     let values = [Value { lo: 0, hi: 1 }, Value { lo: 0, hi: 0 }];
     let inner = Value {
@@ -24,18 +24,14 @@ fn displays_nested_lists_optionals_and_lossy_strings() {
         display(outer, Type::List(Type::List(optional.id()).id())).unwrap(),
         "[[0, None], []]"
     );
-    let bytes = b"hello\xffworld";
-    let string = Value {
-        lo: bytes.as_ptr() as u64,
-        hi: bytes.len() as u64,
-    };
+    let string = adamantium_types::string_from_utf8("hello🔥world".as_bytes()).unwrap();
     let boxed = Value {
         lo: &string as *const Value as u64,
         hi: 2,
     };
     assert_eq!(
-        display(boxed, Type::Optional(Type::String.id())).unwrap(),
-        "hello\u{fffd}world"
+        display(boxed, Type::Optional(Type::List(Type::CHAR_ID).id())).unwrap(),
+        "hello🔥world"
     );
 }
 
@@ -44,7 +40,7 @@ fn display_preserves_validation_errors() {
     use adamantium_types::{Type, Value, display};
     let invalid = Value { lo: 0, hi: 1 };
     for (ty, message) in [
-        (Type::String, "invalid string pointer"),
+        (Type::List(Type::CHAR_ID), "invalid List pointer"),
         (Type::List(Type::I32.id()), "invalid List pointer"),
     ] {
         assert_eq!(display(invalid, ty).unwrap_err(), message);
@@ -55,11 +51,15 @@ fn display_preserves_validation_errors() {
         hi: 1,
     };
     assert_eq!(
-        display(list, Type::List(Type::String.id())).unwrap_err(),
-        "invalid string pointer"
+        display(list, Type::List(Type::List(Type::CHAR_ID).id())).unwrap_err(),
+        "invalid List pointer"
     );
     assert_eq!(
-        display(Value { lo: 0, hi: 2 }, Type::Optional(Type::String.id())).unwrap_err(),
+        display(
+            Value { lo: 0, hi: 2 },
+            Type::Optional(Type::List(Type::CHAR_ID).id())
+        )
+        .unwrap_err(),
         "invalid boxed optional value"
     );
 }
@@ -87,7 +87,7 @@ fn nested_optionals_preserve_absent_and_zero_inner_values() {
 #[test]
 fn optional_strings_compare_contents_and_presence() {
     use adamantium_types::{Type, Value, operation, optional_string};
-    let ty = Type::Optional(Type::String.id());
+    let ty = Type::Optional(Type::List(Type::CHAR_ID).id());
     let a = optional_string(b"hello".to_vec().into_boxed_slice());
     let b = optional_string(b"hello".to_vec().into_boxed_slice());
     let c = optional_string(b"world".to_vec().into_boxed_slice());
@@ -109,9 +109,7 @@ fn optional_strings_compare_contents_and_presence() {
 }
 
 #[test]
-fn optional_string_comparison_does_not_use_lossy_display() {
-    use adamantium_types::{Type, Value, operation, optional_string};
-    let a = optional_string(vec![0xff].into_boxed_slice());
-    let b = optional_string(vec![0xfe].into_boxed_slice());
-    assert!(operation(7, Type::Optional(Type::String.id()), a, b, Value::default()).is_err());
+fn invalid_utf8_is_rejected_without_lossy_replacement() {
+    assert!(adamantium_types::string_from_utf8(&[0xff]).is_err());
+    assert!(adamantium_types::string_from_utf8(&[0xfe]).is_err());
 }

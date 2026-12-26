@@ -108,6 +108,7 @@ pub enum TokenKind {
     IntLiteral,
     FloatLiteral,
     StringLiteral(String),
+    CharLiteral(char),
     BoolLiteral(bool),
     LeftParen,
     RightParen,
@@ -200,6 +201,8 @@ pub struct Token {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LexError {
     SourceTooLarge,
+    InvalidUnicodeScalar { span: Span },
+    InvalidCharacterLiteral { span: Span },
     UnexpectedCharacter { span: Span, character: char },
     InvalidNumber { span: Span, message: String },
     UnterminatedString { span: Span },
@@ -213,7 +216,9 @@ impl LexError {
     pub fn span(&self) -> Span {
         match self {
             Self::SourceTooLarge => Span::empty_at(0),
-            Self::UnexpectedCharacter { span, .. }
+            Self::InvalidUnicodeScalar { span }
+            | Self::InvalidCharacterLiteral { span }
+            | Self::UnexpectedCharacter { span, .. }
             | Self::InvalidNumber { span, .. }
             | Self::UnterminatedString { span }
             | Self::RawNewlineInString { span }
@@ -226,6 +231,10 @@ impl LexError {
     pub fn message(&self) -> String {
         match self {
             Self::SourceTooLarge => "source exceeds the 32-bit byte offset limit".into(),
+            Self::InvalidUnicodeScalar { .. } => "invalid Unicode Scalar Value".into(),
+            Self::InvalidCharacterLiteral { .. } => {
+                "character literal must contain exactly one Unicode Scalar Value".into()
+            }
             Self::UnexpectedCharacter { character, .. } => {
                 format!("unexpected character {character:?}")
             }
@@ -369,9 +378,26 @@ impl<'src> Lexer<'src> {
                 self.word()
             } else if character.is_ascii_digit() {
                 self.number(span)?
-            } else if character == '"' {
+            } else if character == '"' || character == '\'' {
                 self.advance();
-                TokenKind::StringLiteral(self.string(span)?)
+                let value = self.string(span, character)?;
+                if character == '\'' {
+                    let mut scalars = value.chars();
+                    let scalar =
+                        scalars
+                            .next()
+                            .ok_or_else(|| LexError::InvalidCharacterLiteral {
+                                span: self.finished_span(span),
+                            })?;
+                    if scalars.next().is_some() {
+                        return Err(LexError::InvalidCharacterLiteral {
+                            span: self.finished_span(span),
+                        });
+                    }
+                    TokenKind::CharLiteral(scalar)
+                } else {
+                    TokenKind::StringLiteral(value)
+                }
             } else {
                 self.operator_or_punctuation()
                     .ok_or(LexError::UnexpectedCharacter { span, character })?
@@ -528,7 +554,7 @@ impl<'src> Lexer<'src> {
         }
     }
 
-    fn string(&mut self, span: Span) -> Result<String, LexError> {
+    fn string(&mut self, span: Span, delimiter: char) -> Result<String, LexError> {
         let mut value = String::new();
         loop {
             // Delimiters are ASCII, so both ends of this slice are UTF-8 boundaries.
@@ -536,13 +562,13 @@ impl<'src> Lexer<'src> {
             let start = self.position;
             let length = self.source.as_bytes()[start..]
                 .iter()
-                .position(|byte| matches!(byte, b'"' | b'\\' | b'\n' | b'\r'))
+                .position(|byte| *byte == delimiter as u8 || matches!(byte, b'\\' | b'\n' | b'\r'))
                 .unwrap_or(self.source.len() - start);
             self.position += length;
             value.push_str(&self.source[start..self.position]);
             let character_span = self.span();
             match self.advance() {
-                Some('"') => return Ok(value),
+                Some(c) if c == delimiter => return Ok(value),
                 Some('\n' | '\r') => {
                     return Err(LexError::RawNewlineInString {
                         span: self.finished_span(span),
@@ -559,6 +585,30 @@ impl<'src> Lexer<'src> {
                         '0' => '\0',
                         '\\' => '\\',
                         '"' => '"',
+                        '\'' => '\'',
+                        'u' => {
+                            let error = || LexError::InvalidUnicodeScalar {
+                                span: character_span,
+                            };
+                            if self.advance() != Some('{') {
+                                return Err(error());
+                            }
+                            let mut digits = String::new();
+                            loop {
+                                let c = self.advance().ok_or_else(error)?;
+                                if c == '}' {
+                                    break;
+                                }
+                                if !c.is_ascii_hexdigit() || digits.len() == 6 {
+                                    return Err(error());
+                                }
+                                digits.push(c);
+                            }
+                            u32::from_str_radix(&digits, 16)
+                                .ok()
+                                .and_then(char::from_u32)
+                                .ok_or_else(error)?
+                        }
                         _ => {
                             return Err(LexError::InvalidEscape {
                                 span: self.finished_span(character_span),
@@ -713,7 +763,7 @@ pub fn keyword_kind(text: &str) -> Option<TokenKind> {
         "trait" => TokenKind::Keyword(Keyword::Trait),
         "until" => TokenKind::Keyword(Keyword::Until),
         "use" => TokenKind::Keyword(Keyword::Use),
-        "var" | "variable" => TokenKind::Keyword(Keyword::Variable),
+        "var" | "variable" | "let" => TokenKind::Keyword(Keyword::Variable),
         "warn" => TokenKind::Keyword(Keyword::Warn),
         "while" => TokenKind::Keyword(Keyword::While),
         _ => return None,

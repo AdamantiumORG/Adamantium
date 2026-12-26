@@ -13,13 +13,11 @@ impl Generator {
     }
 
     pub(super) fn print_text(&mut self, text: &str, newline: bool) {
-        let index = self.data.len();
-        self.data.push(text.as_bytes().to_vec());
-        self.emit(format!(
-            "    lea rax, [rel ad_string_{index}]\n    mov rdx, {}",
-            text.len()
-        ));
-        self.print_loaded(Type::String, newline);
+        self.expression(&Expression {
+            ty: Type::List(Type::CHAR_ID),
+            kind: Kind::String(text.as_bytes().to_vec()),
+        });
+        self.print_loaded(Type::List(Type::CHAR_ID), newline);
     }
 
     pub(super) fn call(&mut self, name: &str, arguments: &[Expression]) {

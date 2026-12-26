@@ -144,10 +144,16 @@ impl Generator {
         self.emit(format!("    cmp rax, {}\n    jae {end}", memory(list, 8)));
         let owner = self.owned_enter();
         self.owned_loops.push(owner);
-        self.load(list);
-        self.emit("    mov r11, rax");
-        self.load(index);
-        self.emit("    shl rax, 4\n    add r11, rax\n    mov rax, [r11]\n    mov rdx, [r11 + 8]");
+        if element_ty == Type::Char {
+            self.evaluate(15, Type::Char, collection.ty, &[list, index]);
+        } else {
+            self.load(list);
+            self.emit("    mov r11, rax");
+            self.load(index);
+            self.emit(
+                "    shl rax, 4\n    add r11, rax\n    mov rax, [r11]\n    mov rdx, [r11 + 8]",
+            );
+        }
         self.clone_class(element_ty);
         self.store(slot);
         self.instructions(body, function);

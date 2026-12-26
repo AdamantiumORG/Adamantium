@@ -228,13 +228,35 @@ fn expression<'a>(
                 for v in values {
                     out.push(materialize(v, expression(program, v, frame).await?));
                 }
-                Owned::List(Arc::new(WorkerList::new(out)))
+                Owned::List(Arc::new(WorkerList::typed(
+                    out,
+                    if let Type::List(inner) = e.ty {
+                        Type::from_id(inner)
+                    } else {
+                        None
+                    },
+                )))
             }
-            Kind::StringLength(value, _) => {
-                let Owned::String(value) = expression(program, value, frame).await? else {
-                    return Err("expected string".into());
-                };
-                Owned::number(value.chars().count() as u64)
+            Kind::ListLength(value, op, _) => {
+                use unicode_segmentation::UnicodeSegmentation;
+                let value = expression(program, value, frame).await?;
+                Owned::number(match op {
+                    14 | 16 => {
+                        let Owned::List(values) = value else {
+                            return Err("expected List".into());
+                        };
+                        let values = values.lock().unwrap();
+                        if *op == 14 {
+                            values.len()
+                        } else {
+                            values.iter().try_fold(0usize, |length, value| {
+                                Ok::<_, String>(length + types::scalar(value.scalar()?)?.len_utf8())
+                            })?
+                        }
+                    }
+                    17 => value.text()?.graphemes(true).count(),
+                    _ => return Err("invalid length operation".into()),
+                } as u64)
             }
             Kind::Index(list, index, _) => {
                 let list = expression(program, list, frame).await?;
@@ -246,13 +268,6 @@ fn expression<'a>(
                         .get(index)
                         .cloned()
                         .ok_or("List index out of bounds")?,
-                    Owned::String(value) => Owned::string(
-                        value
-                            .chars()
-                            .nth(index)
-                            .ok_or("string index out of bounds")?
-                            .to_string(),
-                    ),
                     _ => return Err("expected List or string".into()),
                 }
             }
@@ -306,8 +321,10 @@ fn expression<'a>(
             Kind::Binary(op, left, right) => {
                 let a = expression(program, left, frame).await?;
                 let b = expression(program, right, frame).await?;
-                if let (Owned::String(a), Owned::String(b)) = (&a, &b) {
-                    Owned::string(format!("{a}{b}"))
+                if let (Owned::List(a), Owned::List(b)) = (&a, &b) {
+                    let mut joined = a.lock().unwrap().clone();
+                    joined.extend(b.lock().unwrap().iter().cloned());
+                    Owned::List(Arc::new(WorkerList::typed(joined, a.1)))
                 } else {
                     let op = match op {
                         Arithmetic::Add => 0,
@@ -334,15 +351,26 @@ fn expression<'a>(
                     } else {
                         !same
                     })
-                } else if let (Owned::String(a), Owned::String(b)) = (&a, &b) {
-                    Owned::boolean(match op {
-                        Comparison::Equal => a == b,
-                        Comparison::NotEqual => a != b,
-                        Comparison::Less => a < b,
-                        Comparison::LessEqual => a <= b,
-                        Comparison::Greater => a > b,
-                        Comparison::GreaterEqual => a >= b,
-                    })
+                } else if matches!(left.ty, Type::List(_)) {
+                    if matches!(op, Comparison::Equal | Comparison::NotEqual) {
+                        let equal = a.equal(&b)?;
+                        Owned::boolean(if *op == Comparison::Equal {
+                            equal
+                        } else {
+                            !equal
+                        })
+                    } else {
+                        let a = a.text()?;
+                        let b = b.text()?;
+                        Owned::boolean(match op {
+                            Comparison::Equal => a == b,
+                            Comparison::NotEqual => a != b,
+                            Comparison::Less => a < b,
+                            Comparison::LessEqual => a <= b,
+                            Comparison::Greater => a > b,
+                            Comparison::GreaterEqual => a >= b,
+                        })
+                    }
                 } else {
                     let op = match op {
                         Comparison::Equal => 7,
@@ -359,7 +387,7 @@ fn expression<'a>(
                 }
             }
             Kind::Try(body) => match block(program, body, frame).await {
-                Ok(_) => Owned::Optional(Type::String, None),
+                Ok(_) => Owned::Optional(Type::List(Type::CHAR_ID), None),
                 Err(error) => {
                     let rendered = if error.starts_with("Adamantium ") {
                         error
@@ -372,7 +400,10 @@ fn expression<'a>(
                         }
                         .to_string()
                     };
-                    Owned::Optional(Type::String, Some(Arc::new(Owned::string(rendered))))
+                    Owned::Optional(
+                        Type::List(Type::CHAR_ID),
+                        Some(Arc::new(Owned::string(rendered))),
+                    )
                 }
             },
             Kind::Address(_) | Kind::Dereference(_) => {

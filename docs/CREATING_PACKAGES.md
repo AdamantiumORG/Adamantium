@@ -240,3 +240,8 @@ Checksums protect against corrupted or mismatched release assets. They do not au
 - [ ] All four generated assets are attached to the release.
 - [ ] `SHA256SUMS` matches the published WASM and manifest.
 - [ ] A clean project can install, check, build, and run the package.
+
+Text schema types `String`, legacy `string`, and `List[char]` resolve to the same
+character-list type. The `char` schema type represents exactly one Unicode Scalar
+Value. Text and character results are validated as UTF-8 before conversion;
+character results must contain exactly one scalar, without trimming or normalization.

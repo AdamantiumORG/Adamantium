@@ -93,6 +93,7 @@ impl Generator {
                     self.set_class_field(object, *index, value, hook.as_deref());
                 }
                 Instruction::SetIndex(list, index, value, line) => {
+                    let characters = list.ty == Type::List(Type::CHAR_ID);
                     let independent = crate::typed::aom::independent_element_base(list, &self.replaceable_lists, &self.independent_field_owners);
                     self.expression(list);
                     let list = self.save();
@@ -103,7 +104,9 @@ impl Generator {
                     self.clone_expression(value);
                     let value = self.save();
                     self.emit_list_bounds(list, index, *line);
-                    if self.ownership && crate::typed::aom::scopes::heap(ty) {
+                    if characters {
+                        self.evaluate_at(18, Type::List(Type::CHAR_ID), Type::List(Type::CHAR_ID), &[list, index, value], *line);
+                    } else if self.ownership && crate::typed::aom::scopes::heap(ty) {
                         self.load(list);
                         self.emit("    mov rcx, rax");
                         self.load(index);

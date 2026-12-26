@@ -7,3 +7,4 @@ license-file = "../../LICENSE.md"
 [dependencies]
 rustc_apfloat.workspace = true
 serde.workspace = true
+unicode-segmentation = "=1.12.0"

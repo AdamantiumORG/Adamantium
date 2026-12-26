@@ -1,6 +1,6 @@
 //! Native representation of std/collections. All backing arrays are GC-traced.
 use crate::{
-    Request, string_value,
+    Request,
     types::{self, Type, Value},
 };
 use adamantium_types::collections::{CollectionOperation as Op, hashable, supported_value};
@@ -127,23 +127,26 @@ impl Table {
 }
 
 unsafe fn key_hash(value: Value, ty: Type) -> Result<u64, String> {
-    Ok(if ty == Type::String {
-        adamantium_stdlib::collections::hash_key(unsafe { string_value(value) }?)
+    Ok(if ty == Type::List(Type::CHAR_ID) {
+        types::with_characters(value, adamantium_stdlib::collections::hash_key)?
     } else {
         adamantium_stdlib::collections::hash_key(&value.lo)
     })
 }
 unsafe fn key_equal(a: Value, b: Value, ty: Type) -> Result<bool, String> {
-    Ok(if ty == Type::String {
-        unsafe { string_value(a) }? == unsafe { string_value(b) }?
+    Ok(if ty == Type::List(Type::CHAR_ID) {
+        types::operation(7, ty, a, b, Value::default())?.lo != 0
     } else {
         a.lo == b.lo
     })
 }
 
-/// Immutable strings may share storage; Lists and boxed optional Lists may not.
+/// List copies, including UTF-8 character lists, have independent mutable storage.
 unsafe fn copy_value(value: Value, ty: Type) -> Result<Value, String> {
     match ty {
+        Type::List(Type::CHAR_ID) => {
+            types::operation(22, ty, value, Value::default(), Value::default())
+        }
         Type::List(inner) => {
             let inner = Type::from_id(inner).ok_or("invalid List element type")?;
             let mut values = Vec::with_capacity(value.hi as usize);
@@ -230,7 +233,15 @@ pub(super) unsafe fn evaluate(request: &Request, op: Op) -> Result<Value, String
                     values.push(unsafe { copy_value(at(source, i), ty) }?);
                 }
             }
-            Ok(array(values))
+            if ty == Type::Char {
+                let text = values
+                    .into_iter()
+                    .map(types::scalar)
+                    .collect::<Result<String, _>>()?;
+                Ok(types::character_list(text))
+            } else {
+                Ok(array(values))
+            }
         }
         Op::Insert => {
             let (mut slot, found) = unsafe { table.locate(request.b, key_type) }?;

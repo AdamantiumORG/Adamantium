@@ -86,7 +86,11 @@ pub fn collection_types(
 }
 
 pub fn hashable(ty: Type) -> bool {
-    ty.integer() || matches!(ty, Type::String | Type::Bool | Type::Enum(_))
+    ty.integer()
+        || matches!(
+            ty,
+            Type::List(Type::CHAR_ID) | Type::Char | Type::Bool | Type::Enum(_)
+        )
 }
 
 pub fn supported_value(ty: Type) -> bool {

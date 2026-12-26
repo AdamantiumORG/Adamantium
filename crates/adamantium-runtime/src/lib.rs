@@ -181,10 +181,7 @@ mod runtime_error_tests {
 
     #[test]
     fn panics_are_distinct_from_recoverable_errors() {
-        let message = Value {
-            lo: b"broken".as_ptr() as u64,
-            hi: 6,
-        };
+        let message = types::string_from_utf8(b"broken").unwrap();
         ad_try_begin();
         unsafe { ad_message(&message, 9, 1) };
         let error = LAST_ERROR.with_borrow(|error| error.clone()).unwrap();
@@ -203,56 +200,22 @@ mod runtime_error_tests {
 #[cfg(test)]
 mod string_tests {
     use super::*;
-
-    fn value(text: &str) -> Value {
-        Value {
-            lo: text.as_ptr() as u64,
-            hi: text.len() as u64,
-        }
-    }
-
-    fn request(operation: u32, a: Value, b: Value) -> Request {
-        Request {
-            a,
-            b,
-            c: Value::default(),
-            output: Value::default(),
-            operation,
-            ty: Type::String.id(),
-            from: Type::String.id(),
-            reserved: 0,
-        }
-    }
-
     #[test]
-    fn strings_use_unicode_scalar_lengths_and_indexes() {
-        let text = "a界🙂";
-        let length =
-            unsafe { string_operation(&request(14, value(text), Value::default())) }.unwrap();
-        assert_eq!(length.lo, 3);
-
-        let indexed =
-            unsafe { string_operation(&request(15, value(text), Value { lo: 2, hi: 0 })) }.unwrap();
-        assert_eq!(unsafe { string_value(indexed) }.unwrap(), "🙂");
-        assert!(
-            unsafe { string_operation(&request(15, value(text), Value { lo: 3, hi: 0 })) }
-                .unwrap_err()
-                .contains("out of bounds")
+    fn text_uses_shared_list_operations() {
+        let ty = Type::List(Type::CHAR_ID);
+        let a = types::string_from_utf8("a界🙂".as_bytes()).unwrap();
+        assert_eq!(
+            types::operation(14, ty, a, Value::default(), Value::default())
+                .unwrap()
+                .lo,
+            3
         );
-    }
-
-    #[test]
-    fn strings_compare_and_concatenate_by_value() {
-        let left = "Ada";
-        let right = "mantium";
-        let joined = unsafe { string_operation(&request(0, value(left), value(right))) }.unwrap();
-        assert_eq!(unsafe { string_value(joined) }.unwrap(), "Adamantium");
-
-        let less = unsafe { string_operation(&request(9, value("abc"), value("bcd"))) }.unwrap();
-        let equal =
-            unsafe { string_operation(&request(7, value("界abc"), value("界abc"))) }.unwrap();
-        assert_eq!(less.lo, 1);
-        assert_eq!(equal.lo, 1);
+        let indexed =
+            types::operation(15, ty, a, Value { lo: 2, hi: 0 }, Value::default()).unwrap();
+        assert_eq!(types::scalar(indexed).unwrap(), '🙂');
+        let b = types::string_from_utf8("!".as_bytes()).unwrap();
+        let joined = types::operation(0, ty, a, b, Value::default()).unwrap();
+        assert_eq!(types::display(joined, ty).unwrap(), "a界🙂!");
     }
 }
 
@@ -360,11 +323,8 @@ pub unsafe extern "C" fn ad_parse_arguments(
         } else {
             declared
         };
-        let value = if inner == Type::String {
-            Value {
-                lo: bytes.as_ptr() as u64,
-                hi: bytes.len() as u64,
-            }
+        let value = if inner == Type::List(Type::CHAR_ID) {
+            types::managed_string(bytes.into())
         } else if inner == Type::Bool {
             match text {
                 "true" => Value { lo: 1, hi: 0 },
@@ -418,7 +378,7 @@ pub struct Request {
     pub reserved: u32,
 }
 
-unsafe fn string_value(value: Value) -> Result<&'static str, String> {
+unsafe fn raw_utf8_value(value: Value) -> Result<&'static str, String> {
     if value.lo == 0 {
         return if value.hi == 0 {
             Ok("")
@@ -428,54 +388,6 @@ unsafe fn string_value(value: Value) -> Result<&'static str, String> {
     }
     let bytes = unsafe { std::slice::from_raw_parts(value.lo as *const u8, value.hi as usize) };
     std::str::from_utf8(bytes).map_err(|_| "string contains invalid UTF-8".into())
-}
-
-unsafe fn string_operation(request: &Request) -> Result<Value, String> {
-    let left = unsafe { string_value(request.a)? };
-    match request.operation {
-        0 => {
-            let right = unsafe { string_value(request.b)? };
-            let mut joined = Vec::with_capacity(left.len() + right.len());
-            joined.extend_from_slice(left.as_bytes());
-            joined.extend_from_slice(right.as_bytes());
-            Ok(types::managed_string(joined.into_boxed_slice()))
-        }
-        7..=12 => {
-            let right = unsafe { string_value(request.b)? };
-            let ordering = left.cmp(right);
-            let result = match request.operation {
-                7 => ordering.is_eq(),
-                8 => !ordering.is_eq(),
-                9 => ordering.is_lt(),
-                10 => !ordering.is_gt(),
-                11 => ordering.is_gt(),
-                12 => !ordering.is_lt(),
-                _ => unreachable!(),
-            };
-            Ok(Value {
-                lo: result as u64,
-                hi: 0,
-            })
-        }
-        14 => Ok(Value {
-            lo: left.chars().count() as u64,
-            hi: 0,
-        }),
-        15 => {
-            let index = usize::try_from(request.b.lo).map_err(|_| "string index is too large")?;
-            let Some((start, character)) = left.char_indices().nth(index) else {
-                return Err(format!(
-                    "String index {index} is out of bounds for length {}",
-                    left.chars().count()
-                ));
-            };
-            Ok(Value {
-                lo: unsafe { (request.a.lo as *const u8).add(start) } as u64,
-                hi: character.len_utf8() as u64,
-            })
-        }
-        _ => Err("invalid string operation".into()),
-    }
 }
 
 /// # Safety
@@ -504,10 +416,21 @@ pub unsafe extern "C" fn ad_evaluate(request: *mut Request) -> u32 {
             return 2;
         };
         types::convert(request.a, from, ty)
-    } else if request.from == Type::String.id() || request.ty == Type::String.id() {
-        unsafe { string_operation(request) }
     } else {
-        types::operation(request.operation, ty, request.a, request.b, request.c)
+        types::operation(
+            request.operation,
+            if matches!(request.operation, 14..=22) {
+                match Type::from_id(request.from) {
+                    Some(from) => from,
+                    None => return 2,
+                }
+            } else {
+                ty
+            },
+            request.a,
+            request.b,
+            request.c,
+        )
     };
     match result {
         Ok(value) => {
@@ -537,14 +460,14 @@ pub unsafe extern "C" fn ad_input(prompt: *const Value, output: *mut Value) -> u
     };
     *output = Value::default();
     let result = (|| {
-        if unsafe { ad_print(prompt, Type::String.id(), 0) } != 0 {
+        if unsafe { ad_print(prompt, Type::List(Type::CHAR_ID).id(), 0) } != 0 {
             return Err(std::io::Error::other("could not write input prompt"));
         }
         adamantium_stdlib::io::read_line().map_err(std::io::Error::other)
     })();
     match result {
         Ok(line) => {
-            *output = types::managed_string(line.into_bytes().into_boxed_slice());
+            *output = types::character_list(line);
             0
         }
         Err(error) => {
@@ -560,8 +483,7 @@ pub unsafe extern "C" fn ad_input(prompt: *const Value, output: *mut Value) -> u
 }
 
 /// # Safety
-/// `value` must point to an initialized Value. String pointers must reference
-/// `hi` readable UTF-8 bytes for the duration of this call.
+/// `value` must point to an initialized Value whose backing storage stays live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ad_print(value: *const Value, ty: u32, newline: u32) -> u32 {
     let Some(value) = (unsafe { value.as_ref() }) else {
@@ -570,28 +492,26 @@ pub unsafe extern "C" fn ad_print(value: *const Value, ty: u32, newline: u32) ->
     let Some(ty) = Type::from_id(ty) else {
         return 1;
     };
-    let rendered;
-    let bytes = if ty == Type::String {
-        if value.lo == 0 && value.hi == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(value.lo as *const u8, value.hi as usize) }
-        }
-    } else {
-        rendered = match types::display(*value, ty) {
-            Ok(text) => text,
-            Err(_) => return 1,
-        };
-        rendered.as_bytes()
+    let write = |bytes: &[u8]| {
+        let mut stdout = std::io::stdout().lock();
+        u32::from(
+            stdout.write_all(bytes).is_err()
+                || (newline != 0 && stdout.write_all(b"\r\n").is_err())
+                || stdout.flush().is_err(),
+        )
     };
-    let mut stdout = std::io::stdout().lock();
-    if stdout.write_all(bytes).is_err()
-        || (newline != 0 && stdout.write_all(b"\r\n").is_err())
-        || stdout.flush().is_err()
-    {
-        1
-    } else {
-        0
+    if ty == Type::List(Type::CHAR_ID) {
+        return types::with_characters(*value, |text| write(text.as_bytes())).unwrap_or(1);
+    }
+    if ty == Type::Char {
+        return match types::scalar(*value) {
+            Ok(c) => write(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            Err(_) => 1,
+        };
+    }
+    match types::display(*value, ty) {
+        Ok(text) => write(text.as_bytes()),
+        Err(_) => 1,
     }
 }
 
@@ -602,13 +522,23 @@ pub unsafe extern "C" fn ad_message(message: *const Value, line: usize, panic: u
     let Some(message) = (unsafe { message.as_ref() }) else {
         return;
     };
-    let bytes = unsafe { std::slice::from_raw_parts(message.lo as *const u8, message.hi as usize) };
-    let text = String::from_utf8_lossy(bytes);
+    let text = match types::display(*message, Type::List(Type::CHAR_ID)) {
+        Ok(text) => text,
+        Err(error) => {
+            report_error(RuntimeError {
+                kind: RuntimeErrorKind::Recoverable,
+                code: "R003",
+                message: error,
+                line: Some(line),
+            });
+            return;
+        }
+    };
     if panic != 0 {
         report_error(RuntimeError {
             kind: RuntimeErrorKind::Panic,
             code: "P001",
-            message: text.into_owned(),
+            message: text,
             line: Some(line),
         });
     } else {

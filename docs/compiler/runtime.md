@@ -13,7 +13,7 @@ would be unsafe to duplicate in generated assembly:
 - printing, warnings, panics, and recoverable errors;
 - checked arithmetic and explicit conversions;
 - object and List storage allocation and copying;
-- UTF-8 string operations;
+- Unicode scalar and character-list operations;
 - isolated WASI package execution.
 
 Runtime entry points use a stable C ABI. Platform assembly adapters translate
@@ -24,22 +24,30 @@ type-inference decisions.
 ## Values and calls
 
 Every runtime `Value` is 16 bytes and contains two 64-bit words. Scalar values
-store their bits directly. Strings store a UTF-8 pointer and byte length.
-Objects and Lists store pointers to contiguous `Value` arrays. Optional wide
-values use an indirect representation defined by the compiler and runtime
-together.
+store their bits directly. `char` stores a validated 32-bit scalar payload. `String` resolves to `List[char]` and uses the generic List pointer and element count.
+Objects and general Lists store pointers to contiguous `Value` arrays.
+`List[char]` specializes storage to a mutable UTF-8 buffer registered as a managed
+resource; its `Value.hi` remains the scalar count. This specialization depends
+on the resolved element type, never on an alias name. Optional wide values use
+an indirect representation shared by the compiler and runtime.
 
-Scalar arithmetic stays allocation-free. String literals borrow immutable data
-from the executable. Concatenation allocates one exact-size byte buffer. Object
-and List copies allocate one exact-size `Value` buffer and copy it directly.
+Scalar arithmetic and character comparisons stay allocation-free. String
+literals copy validated UTF-8 directly into one buffer. Generic character-list
+literals reserve UTF-8 capacity and encode scalars into that buffer. Indexed
+reads decode UTF-8, and writes replace exactly one scalar and reset the cached
+decoding position. Sequential indexing and iteration use this hint to avoid
+repeatedly decoding the entire prefix. Concatenation allocates one combined
+buffer. Fresh aggregate temporaries move without an extra clone.
+`byte_length` reports UTF-8 size and `grapheme_length` uses Unicode 16.0 extended
+grapheme boundaries, without normalization.
 
 ## Allocation and lifetime policy
 
-Runtime-owned strings, objects, Lists and boxed optional payloads are registered
+Runtime-owned objects, Lists and boxed optional payloads are registered
 in managed storage. Generated functions register initialized value frames;
 safepoints trace those roots and reclaim unreachable registered allocations.
 The collector is nonmoving, follows aggregate and optional payloads, and
-recognizes interior object/string pointers. Collection is amortized over new
+recognizes interior aggregate pointers. Collection is amortized over new
 allocations rather than tracing at every statement.
 
 This is an existing synchronous tracing collector. Build profiles select
@@ -79,7 +87,7 @@ and converts package failures into structured runtime errors.
 Runtime work follows these rules:
 
 - scalar operations and comparisons remain allocation-free;
-- immutable string inputs are borrowed instead of copied;
+- character lists use the same copy and ownership rules as other Lists;
 - variable-size outputs allocate once at their final size where possible;
 - generated code calls runtime functions directly through the platform ABI;
 - WASI engine work is isolated from ordinary arithmetic and printing paths;
@@ -110,7 +118,7 @@ the native caller thread.
 Opaque Task/Actor/Channel owners are registered in managed storage and traced
 through native frames and aggregate roots. Their payloads contain no native
 managed pointers. Reclamation releases owners outside the heap lock. Immutable
-strings and explicit handles can share worker-owned representations; mutable
+explicit handles can share worker-owned representations; mutable
 object and List graphs are copied at communication boundaries.
 
 Async metadata and source-level types are checked in the production frontend.

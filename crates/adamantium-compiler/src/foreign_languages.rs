@@ -92,10 +92,18 @@ const LANGUAGES: &[Language] = &[
 pub(crate) fn enrich(source: &str, tokens: &[Token], diagnostics: &mut Vec<Diagnostic>) {
     for (index, token) in tokens.iter().enumerate() {
         // Keywords already accepted by Adamantium must never be reinterpreted.
-        if token.kind != TokenKind::Identifier || !declaration_start(tokens, index) {
+        if !declaration_start(tokens, index) {
             continue;
         }
         let spelling = &source[token.span.start as usize..token.span.end as usize];
+        if token.kind != TokenKind::Identifier {
+            if spelling == "let"
+                && let Some(diagnostic) = pattern_hint(source, tokens, index, spelling)
+            {
+                attach(diagnostics, diagnostic);
+            }
+            continue;
+        }
         if let Some(diagnostic) = pattern_hint(source, tokens, index, spelling) {
             attach(diagnostics, diagnostic);
             continue;
@@ -326,7 +334,7 @@ mod tests {
 
     #[test]
     fn enriches_existing_errors_at_the_same_location_without_duplicate_errors() {
-        let source = "let count = 10;";
+        let source = "auto count = 10;";
         let tokens = adamantium_lexer::lex(source).unwrap();
         let mut diagnostics = vec![Diagnostic::at_stage(
             Stage::Parsing,

@@ -22,7 +22,7 @@ fn argument_worker() {
     let spec = ArgumentSpec {
         name: b"message".as_ptr(),
         name_len: 7,
-        ty: Type::String.id(),
+        ty: Type::List(Type::CHAR_ID).id(),
         optional: 0,
     };
     let mut output = Value::default();
@@ -31,7 +31,7 @@ fn argument_worker() {
     if code == 0 {
         println!(
             "value={}",
-            adamantium_runtime::types::display(output, Type::String).unwrap()
+            adamantium_runtime::types::display(output, Type::List(Type::CHAR_ID)).unwrap()
         );
     }
     std::process::exit(code as i32);

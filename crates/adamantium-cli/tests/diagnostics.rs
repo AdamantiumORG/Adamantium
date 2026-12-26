@@ -321,7 +321,7 @@ fn imported_module_type_errors_keep_their_source_file() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("lib.ad:1:27"), "{stderr}");
     assert!(
-        stderr.contains("^^^^^^^^^^ expected `i32`, found `string`"),
+        stderr.contains("^^^^^^^^^^ expected `i32`, found `List[char]`"),
         "{stderr}"
     );
     fs::remove_dir_all(root).unwrap();

@@ -1,8 +1,8 @@
-error[E300]: cannot assign or convert i32 to string
+error[E300]: cannot assign or convert i32 to List[char]
   --> $DIR/code/main.ad:1:35
    |
   1 | fun main() { var x = "hello"; x = 14; }
-   |                                   ^^ expected `string`, found `i32`
+   |                                   ^^ expected `List[char]`, found `i32`
    = help: use a compatible value or an explicit supported `.as(Type)` conversion
    = context: type checking
 

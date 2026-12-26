@@ -28,6 +28,7 @@ pub enum Expr {
     Spanned(Box<Expr>, Position),
     Integer(i128),
     Decimal(String),
+    Char(char),
     String(Vec<u8>),
     Bool(bool),
     None,

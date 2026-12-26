@@ -13,7 +13,6 @@ unsafe fn import(value: Value, ty: Type, program: &Arc<Program>, depth: usize) -
         return Err("cyclic or deeply nested native value cannot be transferred".into());
     }
     Ok(match ty {
-        Type::String => Owned::String(Arc::from(unsafe { crate::string_value(value)? })),
         Type::Class(id) => {
             let class = program.classes.get(id as usize).ok_or("invalid class")?;
             if value.lo == 0 && !class.fields.is_empty() {
@@ -42,6 +41,7 @@ unsafe fn import(value: Value, ty: Type, program: &Arc<Program>, depth: usize) -
                 .store(true, std::sync::atomic::Ordering::Release);
             Owned::Object(id, Arc::new(object))
         }
+        Type::List(Type::CHAR_ID) => types::with_characters(value, |text| Owned::string(text))?,
         Type::List(inner) => {
             let ty = Type::from_id(inner).ok_or("invalid List type")?;
             let mut fields = Vec::new();
@@ -58,7 +58,7 @@ unsafe fn import(value: Value, ty: Type, program: &Arc<Program>, depth: usize) -
                     )?
                 });
             }
-            Owned::List(Arc::new(super::WorkerList::new(fields)))
+            Owned::List(Arc::new(super::WorkerList::typed(fields, Some(ty))))
         }
         Type::Optional(inner) => {
             let ty = Type::from_id(inner).ok_or("invalid Optional type")?;
@@ -94,7 +94,6 @@ unsafe fn import(value: Value, ty: Type, program: &Arc<Program>, depth: usize) -
 fn export(value: Owned) -> Result<Value, String> {
     Ok(match value {
         Owned::Scalar(_, value) => value,
-        Owned::String(value) => types::managed_string(value.as_bytes().into()),
         Owned::Handle(value) => types::managed_resource(value),
         Owned::Object(id, ref object) => {
             let fields = object
@@ -119,6 +118,9 @@ fn export(value: Owned) -> Result<Value, String> {
                     .store(false, std::sync::atomic::Ordering::Release);
             }
             Value { hi: 0, lo: pointer }
+        }
+        Owned::List(ref fields) if fields.1 == Some(Type::Char) => {
+            types::character_list(value.text()?)
         }
         Owned::List(ref fields) => {
             let list = true;
@@ -159,7 +161,7 @@ pub(crate) unsafe fn evaluate(request: &crate::Request) -> Result<Value, String>
             program
         }
     };
-    let name = unsafe { crate::string_value(request.b)? }.to_string();
+    let name = unsafe { crate::raw_utf8_value(request.b)? }.to_string();
     let count = request.c.hi as usize;
     let args = if count == 0 {
         &[][..]

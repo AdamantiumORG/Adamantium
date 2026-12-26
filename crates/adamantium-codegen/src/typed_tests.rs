@@ -48,10 +48,10 @@ fn strings_support_length_comparison_concatenation_and_indexing() {
         }"#,
     )
     .unwrap();
-    assert_eq!(program.functions[0].types[1], Type::String);
+    assert_eq!(program.functions[0].types[1], Type::List(Type::CHAR_ID));
     assert_eq!(program.functions[0].types[2], Type::U64);
     assert_eq!(program.functions[0].types[3], Type::U64);
-    assert_eq!(program.functions[0].types[4], Type::String);
+    assert_eq!(program.functions[0].types[4], Type::Char);
     assert_eq!(program.functions[0].types[5], Type::Bool);
     assert_eq!(program.functions[0].types[6], Type::Bool);
 
@@ -249,7 +249,7 @@ fn infers_default_types_and_accepts_aliases() {
         [
             Type::I32,
             Type::F64,
-            Type::String,
+            Type::List(Type::CHAR_ID),
             Type::Bool,
             Type::None,
             Type::I32,
@@ -331,7 +331,7 @@ fn typed_functions_preserve_results_and_validate_arguments() {
     .unwrap();
     assert_eq!(
         program.functions[0].types,
-        [Type::String, Type::F32, Type::Bool, Type::None]
+        [Type::List(Type::CHAR_ID), Type::F32, Type::Bool, Type::None]
     );
     assert!(checked("fun main() { var a = f(true); } fun f(a:int) r:int { r = a; }").is_err());
     assert!(checked("fun main() {} fun f() r:bool { r = 10; }").is_err());
@@ -448,7 +448,7 @@ fn assertions_require_boolean_values_and_string_messages() {
         Err(error) => error,
         Ok(_) => panic!("non-string assertion message must be rejected"),
     };
-    assert!(message.contains("i32 to string"), "{message}");
+    assert!(message.contains("i32 to List[char]"), "{message}");
 }
 
 #[test]
@@ -678,7 +678,7 @@ fn try_expressions_have_optional_string_type() {
     .unwrap();
     assert_eq!(
         *program.functions[0].types.last().unwrap(),
-        Type::Optional(Type::String.id())
+        Type::Optional(Type::List(Type::CHAR_ID).id())
     );
 }
 
@@ -793,7 +793,7 @@ fn assignment_type_mismatch_labels_the_complete_rhs() {
     );
     assert_eq!(
         diagnostic.primary.message.as_deref(),
-        Some("expected `i32`, found `string`")
+        Some("expected `i32`, found `List[char]`")
     );
 }
 

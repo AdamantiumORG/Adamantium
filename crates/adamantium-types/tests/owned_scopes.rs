@@ -73,9 +73,13 @@ fn scopes_free_nested_storage_in_reverse_order_without_tracing() {
             ]
             .into_boxed_slice(),
         );
-        for (slot, pointer) in [bytes.lo as usize, child as usize, parent as usize]
-            .into_iter()
-            .enumerate()
+        for (slot, pointer) in [
+            adamantium_types::with_characters(bytes, |text| text.as_ptr() as usize).unwrap(),
+            child as usize,
+            parent as usize,
+        ]
+        .into_iter()
+        .enumerate()
         {
             POINTERS[slot].store(pointer, Ordering::Relaxed);
         }
@@ -96,7 +100,11 @@ fn scopes_free_nested_storage_in_reverse_order_without_tracing() {
         }
         assert_eq!(live_storage_allocations(), baseline);
         assert_eq!(
-            adamantium_types::display(borrowed, adamantium_types::Type::String).unwrap(),
+            adamantium_types::display(
+                borrowed,
+                adamantium_types::Type::List(adamantium_types::Type::CHAR_ID)
+            )
+            .unwrap(),
             "borrowed"
         );
     }
@@ -261,7 +269,10 @@ fn scopes_free_nested_storage_in_reverse_order_without_tracing() {
             lo: managed_object(vec![failed_text, borrowed].into_boxed_slice()) as u64,
             hi: 2,
         };
-        POINTERS[0].store(failed_text.lo as usize, Ordering::Relaxed);
+        POINTERS[0].store(
+            adamantium_types::with_characters(failed_text, |text| text.as_ptr() as usize).unwrap(),
+            Ordering::Relaxed,
+        );
         POINTERS[1].store(failed_result.lo as usize, Ordering::Relaxed);
         FREED.store(0, Ordering::Relaxed);
         // SAFETY: cleanup failed before the caller observed the result; rollback
@@ -283,7 +294,10 @@ fn scopes_free_nested_storage_in_reverse_order_without_tracing() {
             lo: managed_object(vec![text, borrowed].into_boxed_slice()) as u64,
             hi: 2,
         };
-        POINTERS[0].store(text.lo as usize, Ordering::Relaxed);
+        POINTERS[0].store(
+            adamantium_types::with_characters(text, |text| text.as_ptr() as usize).unwrap(),
+            Ordering::Relaxed,
+        );
         POINTERS[1].store(result.lo as usize, Ordering::Relaxed);
         FREED.store(0, Ordering::Relaxed);
         // SAFETY: caller outlives the returned graph; no values are accessed
@@ -305,26 +319,20 @@ fn scopes_free_nested_storage_in_reverse_order_without_tracing() {
     let text = managed_string(b"returned string".to_vec().into_boxed_slice());
     let optional = adamantium_types::convert(
         text,
-        adamantium_types::Type::String,
-        adamantium_types::Type::Optional(adamantium_types::Type::String.id()),
+        adamantium_types::Type::List(adamantium_types::Type::CHAR_ID),
+        adamantium_types::Type::Optional(
+            adamantium_types::Type::List(adamantium_types::Type::CHAR_ID).id(),
+        ),
     )
     .unwrap();
     let returned = Value {
-        lo: managed_object(
-            vec![
-                optional,
-                optional,
-                Value {
-                    lo: text.lo + 1,
-                    hi: text.hi - 1,
-                },
-                borrowed,
-            ]
-            .into_boxed_slice(),
-        ) as u64,
+        lo: managed_object(vec![optional, optional, text, borrowed].into_boxed_slice()) as u64,
         hi: 4,
     };
-    POINTERS[0].store(text.lo as usize, Ordering::Relaxed);
+    POINTERS[0].store(
+        adamantium_types::with_characters(text, |text| text.as_ptr() as usize).unwrap(),
+        Ordering::Relaxed,
+    );
     FREED.store(0, Ordering::Relaxed);
     // SAFETY: the returned graph is live; outer remains active after callee exits.
     unsafe {
@@ -337,7 +345,9 @@ fn scopes_free_nested_storage_in_reverse_order_without_tracing() {
     assert_eq!(
         adamantium_types::display(
             optional,
-            adamantium_types::Type::Optional(adamantium_types::Type::String.id())
+            adamantium_types::Type::Optional(
+                adamantium_types::Type::List(adamantium_types::Type::CHAR_ID).id()
+            )
         )
         .unwrap(),
         "returned string"

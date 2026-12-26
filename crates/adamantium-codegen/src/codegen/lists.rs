@@ -4,6 +4,16 @@ impl Generator {
     pub(super) fn clone_list(&mut self, element_ty: Type) {
         let mark = self.next_slot;
         let source = self.save();
+        if element_ty == Type::Char {
+            self.evaluate(
+                22,
+                Type::List(Type::CHAR_ID),
+                Type::List(Type::CHAR_ID),
+                &[source],
+            );
+            self.next_slot = mark;
+            return;
+        }
         self.load(source);
         self.emit("    mov rcx, rax\n    call ad_object_clone");
         self.emit(format!("    mov rdx, {}", memory(source, 8)));

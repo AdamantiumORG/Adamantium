@@ -40,7 +40,7 @@ compatibility. Adding another reserved word requires a new language version.
 ## Types, inference, and conversions
 
 The frozen type families are signed integers, unsigned integers, floating-point
-values, booleans, strings, `None`, lists, enums, classes, optional values,
+values, Unicode scalar `char` values, booleans, `None`, lists (including the `String = List[char]` alias), enums, classes, optional values,
 function values, aliases, and typed offsets. The supported scalar spellings and
 runtime string and list rules are defined in [Types](types.md).
 

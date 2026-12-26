@@ -27,7 +27,7 @@ fn collection_reclaims_dead_payloads_and_preserves_reachable_aliases() {
     // This integration test has its own process; cleanup cannot invalidate
     // values held by other tests. Payloads borrow no heap storage of their own.
     for (index, ty) in [
-        Type::String,
+        Type::List(Type::CHAR_ID),
         Type::F128,
         Type::Class(0),
         Type::List(Type::I32.id()),
@@ -54,7 +54,7 @@ fn collection_reclaims_dead_payloads_and_preserves_reachable_aliases() {
     }
     let nested = std::thread::spawn(|| {
         let inner = adamantium_types::optional_string(b"hello".to_vec().into_boxed_slice());
-        let ty = Type::Optional(Type::String.id());
+        let ty = Type::Optional(Type::List(Type::CHAR_ID).id());
         convert(inner, ty, Type::Optional(ty.id())).unwrap()
     })
     .join()
@@ -73,7 +73,7 @@ fn collection_reclaims_dead_payloads_and_preserves_reachable_aliases() {
         .unwrap();
     }
     unsafe { collect_optional_storage(&[root]) };
-    let outer_ty = Type::Optional(Type::Optional(Type::String.id()).id());
+    let outer_ty = Type::Optional(Type::Optional(Type::List(Type::CHAR_ID).id()).id());
     assert_eq!(
         adamantium_types::display(unsafe { *fields }, outer_ty).unwrap(),
         "hello"
@@ -81,14 +81,11 @@ fn collection_reclaims_dead_payloads_and_preserves_reachable_aliases() {
     assert_eq!(unsafe { *fields }, unsafe { *fields.add(1) });
     let inner = unsafe { *(nested.lo as *const Value) };
     let string = unsafe { *(inner.lo as *const Value) };
-    let slice = Value {
-        lo: string.lo + 1,
-        hi: 3,
-    };
-    unsafe { collect_optional_storage(&[slice]) };
+    let alias = string;
+    unsafe { collect_optional_storage(&[alias]) };
     assert_eq!(
-        adamantium_types::display(slice, Type::String).unwrap(),
-        "ell"
+        adamantium_types::display(alias, Type::List(Type::CHAR_ID)).unwrap(),
+        "hello"
     );
     unsafe { clear_optional_storage() };
     // Repeated temporary conversions release their payload on every collection.

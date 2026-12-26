@@ -22,18 +22,66 @@ A decimal literal requires at least one digit on both sides of `.`. Therefore
 the `..` range token, so `0..10` is two integer literals separated by a range
 operator.
 
-## Strings
+## Characters and strings
 
-Strings are immutable UTF-8 values. Assignment may share their backing bytes because string contents cannot be changed. Concatenation with `+` creates a new runtime-owned string. Comparisons use string contents and support `==`, `!=`, `<`, `<=`, `>` and `>=`.
+`char` is a built-in Unicode Scalar Value with a 32-bit payload. It accepts
+U+0000 through U+10FFFF except surrogate code points U+D800 through U+DFFF.
+Single-quoted literals contain exactly one scalar, which can occupy several
+UTF-8 bytes. A combining sequence is not one `char`.
+
+The implicit standard prelude supplies ordinary type aliases:
 
 ```adamantium
-var greeting = "Hello, " + "Adamantium";
-var count = greeting.length;
-var same_count = greeting.length();
-var first = greeting[0];
+define String = List[char];
+define string = String;
 ```
 
-`length` counts Unicode scalar values rather than UTF-8 bytes. Indexing uses the same character positions and returns one character as a string. Strings cannot be changed through an index. An out-of-bounds index produces a recoverable runtime error and can be handled by `try`.
+Both spellings resolve to the same type as `List[char]`. Double-quoted literals
+construct character lists without a manual conversion. There is no String
+primitive, separate string ownership policy, or conversion between distinct
+string and character-list types.
+
+```adamantium
+fun main() {
+    let letter:char = 'è';
+    let fire:char = '🔥';
+    let text:String = "Caffè";
+    let characters:List[char] = List['C', 'a', 'f', 'f', 'è'];
+    assert(text == characters);
+    assert(text.length() == 5);
+    assert(text.byte_length() == 6);
+    assert(text.grapheme_length() == 5);
+    for character in text { print(character); }
+    characters[0] = 'c';
+}
+```
+
+`length` and `length()` count list elements (Unicode scalars for character
+lists). Indexing returns `char` and uses scalar positions; indexed assignment
+accepts `char`. Out-of-bounds indexing produces a recoverable runtime error.
+`byte_length()` reports the size of the UTF-8 encoding. `grapheme_length()` uses
+Unicode extended grapheme cluster boundaries (Unicode 16.0). Grapheme clusters
+can contain several scalars, including combining marks and emoji sequences.
+
+Character lists print as text, compare by scalar content, and concatenate with
+`+`. Equality does not normalize: `"é" != "e\u{301}"`, though both have one
+grapheme cluster. Character comparison orders scalar values. Explicit
+`.as(char)` integer conversions reject invalid scalars; `.as(u32)` converts a
+character to its code point. Numeric assignment does not implicitly create a
+character.
+
+Both literal forms support `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, `\"`, and
+`\u{HEX}` (one to six hex digits). Empty or multi-scalar character literals,
+surrogate escapes, and values above U+10FFFF are rejected.
+
+Source text, input/output, and package boundaries use validated UTF-8. All
+native `List[char]` values use UTF-8 backing, including generic list literals.
+Individual `char` values have a 32-bit scalar payload; no character has a
+separate heap allocation. Scalar indexes decode UTF-8 and never split an encoded
+character. Sequential iteration caches the decoding position and mutation
+invalidates that hint. Copies, moves, returns, nested lists, class fields, and
+Optional values use the existing List ownership rules and managed resource
+registry. Fresh list temporaries move without an extra clone.
 
 ## Optional values
 

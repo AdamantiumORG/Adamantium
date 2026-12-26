@@ -84,7 +84,8 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
                 number_digits(&mut chars, &mut number, &mut column, position)?;
             }
             Token::Number(number)
-        } else if c == '"' {
+        } else if c == '"' || c == '\'' {
+            let delimiter = c;
             let mut value = String::new();
             loop {
                 let c = chars
@@ -92,7 +93,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
                     .ok_or_else(|| position.error("unterminated string"))?;
                 column += 1;
                 match c {
-                    '"' => break,
+                    c if c == delimiter => break,
                     '\n' | '\r' => return Err(position.error("raw newline in string; use \\n")),
                     '\\' => {
                         let escaped = chars
@@ -106,13 +107,51 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
                             '0' => '\0',
                             '\\' => '\\',
                             '"' => '"',
+                            '\'' => '\'',
+                            'u' => {
+                                column += 1;
+                                if chars.next() != Some('{') {
+                                    return Err(position.error("expected '{' after Unicode escape"));
+                                }
+                                let mut digits = String::new();
+                                loop {
+                                    let c = chars.next().ok_or_else(|| {
+                                        position.error("unterminated Unicode escape")
+                                    })?;
+                                    column += 1;
+                                    if c == '}' {
+                                        break;
+                                    }
+                                    if !c.is_ascii_hexdigit() || digits.len() == 6 {
+                                        return Err(position.error("invalid Unicode escape"));
+                                    }
+                                    digits.push(c);
+                                }
+                                u32::from_str_radix(&digits, 16)
+                                    .ok()
+                                    .and_then(char::from_u32)
+                                    .ok_or_else(|| position.error("invalid Unicode Scalar Value"))?
+                            }
                             _ => return Err(position.error("unsupported string escape")),
                         });
                     }
                     _ => value.push(c),
                 }
             }
-            Token::String(value)
+            if delimiter == '\'' {
+                let mut scalars = value.chars();
+                let scalar = scalars.next().ok_or_else(|| {
+                    position
+                        .error("character literal must contain exactly one Unicode Scalar Value")
+                })?;
+                if scalars.next().is_some() {
+                    return Err(position
+                        .error("character literal must contain exactly one Unicode Scalar Value"));
+                }
+                Token::Char(scalar)
+            } else {
+                Token::String(value)
+            }
         } else if "(){}.;=,:+-*/%[]!<>|&$#".contains(c) {
             Token::Symbol(c)
         } else {
