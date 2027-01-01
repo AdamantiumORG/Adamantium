@@ -36,6 +36,7 @@ pub enum BinaryOperator {
     Multiply,
     Divide,
     Remainder,
+    Power,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

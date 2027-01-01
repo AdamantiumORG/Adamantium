@@ -10,6 +10,7 @@ fn arithmetic_operator(character: char) -> Option<Operator> {
         '*' => Some(Operator::Multiply),
         '/' => Some(Operator::Divide),
         '%' => Some(Operator::Remainder),
+        '^' => Some(Operator::Power),
         _ => None,
     }
 }
@@ -43,9 +44,12 @@ enum SymbolAlias {
 struct EnumDefinition {
     ty: Type,
     variants: HashMap<String, u32>,
+    payloads: Vec<Vec<ClassField>>,
+    traits: Vec<String>,
 }
 #[derive(Clone)]
 struct TraitMethod {
+    default_start: Option<usize>,
     name: String,
     parameters: Vec<Type>,
     result: Type,
@@ -74,6 +78,10 @@ struct Parser<'src> {
     declarations: Vec<(String, Position)>,
     enums: HashMap<String, EnumDefinition>,
     classes: HashMap<String, ClassDefinition>,
+    defined_classes: HashSet<String>,
+    callable_result_classes: HashSet<String>,
+    extensions: Vec<(Type, ClassMethod)>,
+    records: HashSet<String>,
     traits: HashMap<String, TraitDefinition>,
     type_aliases: HashMap<String, Type>,
     loop_depth: usize,
@@ -87,7 +95,7 @@ struct Parser<'src> {
 struct GenericTemplate {
     name: String,
     class: bool,
-    parameters: Vec<(String, Option<String>)>,
+    parameters: Vec<(String, Vec<String>)>,
     tokens: Vec<PositionedToken>,
     start: usize,
     end: usize,
@@ -146,15 +154,15 @@ fn generic_type_name(tokens: &[(Token, Position)]) -> String {
 
 fn validate_generic_constraint(
     argument: &[(Token, Position)],
-    constraint: Option<&str>,
+    constraint: &str,
     position: Position,
     traits: &HashSet<String>,
     implementations: &HashSet<(String, String)>,
 ) -> Result<(), String> {
     let name = generic_type_name(argument);
     let accepted = match constraint {
-        None | Some("any") => true,
-        Some("numeric") => matches!(
+        "any" => true,
+        "numeric" => matches!(
             name.as_str(),
             "i8" | "i16"
                 | "i32"
@@ -170,23 +178,23 @@ fn validate_generic_constraint(
                 | "f128"
                 | "float"
         ),
-        Some("integer") => matches!(
+        "integer" => matches!(
             name.as_str(),
             "i8" | "i16" | "i32" | "i64" | "int" | "u8" | "u16" | "u32" | "u64" | "u"
         ),
-        Some("float") => matches!(name.as_str(), "f32" | "f64" | "f128" | "float"),
-        Some("comparable") => !matches!(name.as_str(), "None") && !name.starts_with("List["),
-        Some(other) if traits.contains(other) => {
+        "float" => matches!(name.as_str(), "f32" | "f64" | "f128" | "float"),
+        "comparable" => !matches!(name.as_str(), "None") && !name.starts_with("List["),
+        other if traits.contains(other) => {
             implementations.contains(&(name.clone(), other.to_string()))
         }
-        Some(other) => return Err(position.error(format!("unknown generic constraint '{other}'"))),
+        other => return Err(position.error(format!("unknown generic constraint '{other}'"))),
     };
     if accepted {
         Ok(())
     } else {
         Err(position.error(format!(
             "type '{name}' does not satisfy generic constraint '{}'",
-            constraint.unwrap()
+            constraint
         )))
     }
 }
@@ -199,9 +207,27 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
             _ => None,
         })
         .collect::<HashSet<_>>();
+    let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.0.is_word("trait")
+            && let Some([(Token::Word(name), _), (Token::Symbol(':'), _)]) =
+                tokens.get(index + 1..index + 3)
+        {
+            for (bound, _) in &tokens[index + 3..] {
+                match bound {
+                    Token::Word(parent) => parents.entry(name).or_default().push(parent),
+                    Token::Symbol('+') => (),
+                    _ => break,
+                }
+            }
+        }
+    }
     let mut implementations = HashSet::new();
     for index in 0..tokens.len().saturating_sub(2) {
-        if !tokens[index].0.is_word("class") {
+        if !tokens[index].0.is_word("class")
+            && !tokens[index].0.is_word("record")
+            && !tokens[index].0.is_word("enum")
+        {
             continue;
         }
         let Token::Word(class) = &tokens[index + 1].0 else {
@@ -216,7 +242,14 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
         for (token, _) in &tokens[implements + 1..] {
             match token {
                 Token::Word(trait_name) => {
-                    implementations.insert((class.clone(), trait_name.clone()));
+                    let mut pending = vec![trait_name.as_str()];
+                    while let Some(bound) = pending.pop() {
+                        if implementations.insert((class.clone(), bound.to_owned()))
+                            && let Some(inherited) = parents.get(bound)
+                        {
+                            pending.extend(inherited.iter().copied());
+                        }
+                    }
                 }
                 Token::Symbol(',') => (),
                 Token::Symbol('{') => break,
@@ -234,7 +267,7 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
             _ => (),
         }
         if depth == 0
-            && matches!(&tokens[index].0, Token::Word(word) if word == "fun" || word == "class")
+            && matches!(&tokens[index].0, Token::Word(word) if matches!(word.as_str(), "fun" | "class" | "record" | "enum"))
             && matches!(tokens[index + 1].0, Token::Word(_))
             && tokens[index + 2].0 == Token::Symbol('<')
         {
@@ -249,11 +282,24 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
                         .1
                         .error("expected a generic parameter name"));
                 };
-                let constraint = match parameter.as_slice() {
-                    [_] => None,
-                    [_, (Token::Symbol(':'), _), (Token::Word(value), _)] => Some(value.clone()),
-                    _ => return Err(parameter[0].1.error("expected 'T' or 'T:constraint'")),
-                };
+                let mut constraints = Vec::new();
+                for (index, pair) in parameter[1..].chunks(2).enumerate() {
+                    let separator = if index == 0 { ':' } else { '+' };
+                    let [(Token::Symbol(actual), _), (Token::Word(bound), position)] = pair else {
+                        return Err(pair[0].1.error("expected a trait or constraint name"));
+                    };
+                    if *actual != separator {
+                        return Err(pair[0]
+                            .1
+                            .error(format!("expected '{separator}' before constraint")));
+                    }
+                    if constraints.contains(bound) {
+                        return Err(
+                            position.error(format!("duplicate generic constraint '{bound}'"))
+                        );
+                    }
+                    constraints.push(bound.clone());
+                }
                 if parameters
                     .iter()
                     .any(|(existing, _)| existing == parameter_name)
@@ -262,7 +308,7 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
                         "generic parameter '{parameter_name}' is declared twice"
                     )));
                 }
-                parameters.push((parameter_name.clone(), constraint));
+                parameters.push((parameter_name.clone(), constraints));
             }
             let body = (header_end..tokens.len())
                 .find(|cursor| tokens[*cursor].0 == Token::Symbol('{'))
@@ -284,7 +330,9 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
             template_tokens.drain(2..header_end - index);
             templates.push(GenericTemplate {
                 name: name.clone(),
-                class: tokens[index].0.is_word("class"),
+                class: tokens[index].0.is_word("class")
+                    || tokens[index].0.is_word("record")
+                    || tokens[index].0.is_word("enum"),
                 parameters,
                 tokens: template_tokens,
                 start: index,
@@ -324,14 +372,16 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
                         arguments.len()
                     )));
                 }
-                for (argument, (_, constraint)) in arguments.iter().zip(&template.parameters) {
-                    validate_generic_constraint(
-                        argument,
-                        constraint.as_deref(),
-                        tokens[index].1,
-                        &traits,
-                        &implementations,
-                    )?;
+                for (argument, (_, bounds)) in arguments.iter().zip(&template.parameters) {
+                    for bound in bounds {
+                        validate_generic_constraint(
+                            argument,
+                            bound,
+                            tokens[index].1,
+                            &traits,
+                            &implementations,
+                        )?;
+                    }
                 }
                 let suffix = arguments
                     .iter()
@@ -387,15 +437,19 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
             }
         }
     }
-    // Specialized collection fields may use enums declared by the caller.
-    // Resolve these declarations before the generated classes, retaining spans.
+    // Specializations may refer to ordinary traits, records and enums. Keep their
+    // source order so an enum payload can name a preceding record.
     if !generated_classes.is_empty() {
         let mut enums = Vec::new();
         let mut remaining = Vec::new();
         let mut depth = 0usize;
         let mut index = 0;
         while index < rewritten.len() {
-            if depth == 0 && rewritten[index].0.is_word("enum") {
+            if depth == 0
+                && (rewritten[index].0.is_word("trait")
+                    || rewritten[index].0.is_word("enum")
+                    || rewritten[index].0.is_word("record"))
+            {
                 if remaining
                     .last()
                     .is_some_and(|(token, _): &PositionedToken| {
@@ -408,7 +462,12 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
                     .last()
                     .is_some_and(|(token, _)| *token == Token::Symbol(']'))
                 {
-                    return Err(rewritten[index].1.error("enums cannot be decorated"));
+                    if rewritten[index].0.is_word("enum") {
+                        return Err(rewritten[index].1.error("enums cannot be decorated"));
+                    }
+                    remaining.push(rewritten[index].clone());
+                    index += 1;
+                    continue;
                 }
                 let mut end = index;
                 let mut enum_depth = 0usize;
@@ -452,6 +511,7 @@ fn expand_generics(tokens: Vec<(Token, Position)>) -> Result<Vec<(Token, Positio
             module: 0,
             line: 1,
             column: 1,
+            syntax_context: 0,
         },
     )));
     Ok(rewritten)
@@ -571,6 +631,8 @@ impl Parser<'_> {
                     "List",
                     "enum",
                     "class",
+                    "record",
+                    "extension",
                     "use",
                     "pack",
                     "pub",
@@ -585,6 +647,9 @@ impl Parser<'_> {
                     "break",
                     "continue",
                     "match",
+                    "switch",
+                    "closure",
+                    "macro",
                     "not",
                     "or",
                     "and",
@@ -832,6 +897,12 @@ impl Parser<'_> {
         let Some((Token::Word(name), _)) = self.tokens.get(self.cursor) else {
             return None;
         };
+        if self.classes.contains_key(name)
+            || self.enums.contains_key(name)
+            || self.callable_result_classes.contains(name)
+        {
+            return None;
+        }
         let empty_call = self.tokens.get(self.cursor + 1).map(|token| &token.0)
             == Some(&Token::Symbol('('))
             && self.tokens.get(self.cursor + 2).map(|token| &token.0) == Some(&Token::Symbol(')'))
@@ -890,6 +961,13 @@ impl Parser<'_> {
                 position.error(format!("variable '{name}' is not declared"))
             }
         })?;
+        if position.syntax_context != 0
+            && binding.declaration.syntax_context != position.syntax_context
+        {
+            return Err(position.error(format!(
+                "macro identifier '{name}' does not resolve at its definition site; pass it as a macro argument"
+            )));
+        }
         if read && !binding.initialized {
             return Err(position.error(format!("variable '{name}' is not initialized")));
         }
@@ -940,15 +1018,51 @@ impl Parser<'_> {
                 Type::Optional(element.id())
             });
         }
-        Type::parse(&name)
-            .or_else(|| self.type_aliases.get(&name).copied())
-            .or_else(|| self.enums.get(&name).map(|definition| definition.ty))
+        self.type_word(&name, position)
+    }
+    fn type_word(&self, name: &str, position: Position) -> Result<Type, String> {
+        Type::parse(name)
+            .or_else(|| self.type_aliases.get(name).copied())
+            .or_else(|| self.enums.get(name).map(|definition| definition.ty))
             .or_else(|| {
                 self.classes
-                    .get(&name)
+                    .get(name)
                     .map(|definition| Type::Class(definition.id))
             })
             .ok_or_else(|| position.error(format!("unsupported type '{name}'")))
+    }
+    fn number_expression(
+        &self,
+        value: String,
+        negative: bool,
+        position: Position,
+    ) -> Result<Expr, String> {
+        let (digits, suffix) = value
+            .split_once('_')
+            .map_or((value.as_str(), None), |(digits, suffix)| {
+                (digits, Some(suffix))
+            });
+        let text = if negative {
+            format!("-{digits}")
+        } else {
+            digits.to_owned()
+        };
+        let literal = if digits.contains(['.', 'e', 'E']) {
+            Expr::Decimal(text)
+        } else {
+            Expr::Integer(
+                text.parse()
+                    .map_err(|_| position.error("integer literal is too large"))?,
+            )
+        };
+        if let Some(suffix) = suffix {
+            Ok(Expr::Annotated(
+                Box::new(literal),
+                self.type_word(suffix, position)?,
+            ))
+        } else {
+            Ok(literal)
+        }
     }
     fn type_alias_declaration(&mut self) -> Result<String, String> {
         self.word("define")?;
@@ -974,8 +1088,32 @@ impl Parser<'_> {
         }
         Ok(slot)
     }
+    fn argument(&mut self) -> Result<Expr, String> {
+        if let Some(
+            [
+                (Token::Word(name), _),
+                (Token::Symbol('='), _),
+                (following, _),
+            ],
+        ) = self.tokens.get(self.cursor..self.cursor + 3)
+            && *following != Token::Symbol('=')
+        {
+            let name = name.clone();
+            self.cursor += 2;
+            return Ok(Expr::NamedArgument(name, Box::new(self.expression(0)?)));
+        }
+        self.expression(0)
+    }
     fn arguments(&mut self, name: String, position: Position) -> Result<Call, String> {
-        if self.bindings.contains_key(&name) {
+        self.arguments_with_binding(name, position, false)
+    }
+    fn arguments_with_binding(
+        &mut self,
+        name: String,
+        position: Position,
+        definition_site: bool,
+    ) -> Result<Call, String> {
+        if !definition_site && self.bindings.contains_key(&name) {
             return Err(
                 position.error(format!("invalid access: variable '{name}' is not callable"))
             );
@@ -1000,7 +1138,7 @@ impl Parser<'_> {
                         position,
                     }));
                 } else {
-                    arguments.push(self.expression(0)?);
+                    arguments.push(self.argument()?);
                 }
                 if self.take(Token::Symbol(')')) {
                     break;
@@ -1017,18 +1155,77 @@ impl Parser<'_> {
     fn expression(&mut self, min_precedence: u8) -> Result<Expr, String> {
         let position = self.position();
         let left = match self.next() {
-            Token::Number(value) if value.contains(['.', 'e', 'E']) => Expr::Decimal(value),
-            Token::Number(value) => Expr::Integer(
-                value
-                    .parse()
-                    .map_err(|_| position.error("integer literal is too large"))?,
-            ),
+            Token::Number(value) => self.number_expression(value, false, position)?,
             Token::String(value) => Expr::String(value.into_bytes()),
             Token::Char(value) => Expr::Char(value),
             Token::Word(value) if value == "true" || value == "false" => {
                 Expr::Bool(value == "true")
             }
+            Token::Word(value) if value == "comptime" && self.take(Token::Symbol('(')) => {
+                let value = self.expression(0)?;
+                self.symbol(')')?;
+                Expr::Comptime(Box::new(value))
+            }
             Token::Word(value) if value == "None" => Expr::None,
+            Token::Symbol('{') => {
+                self.enter_scope();
+                let first_local = self.types.len();
+                let result = self.block_expression_contents(first_local);
+                self.leave_scope();
+                result?
+            }
+            Token::Word(value) if value == "switch" => {
+                let subject = self.expression(0)?;
+                self.symbol('{')?;
+                let mut arms = Vec::new();
+                let mut fallback = None;
+                while !self.take(Token::Symbol('}')) {
+                    if self.peek().is_word("_") {
+                        self.next();
+                        if fallback.is_some() {
+                            return Err(self.position().error("switch has two '_' branches"));
+                        }
+                        self.symbol('=')?;
+                        self.symbol('>')?;
+                        fallback = Some(Box::new(self.expression(0)?));
+                    } else {
+                        self.enter_scope();
+                        let parsed = (|| {
+                            let mut nested_bindings = Vec::new();
+                            let value = self.nested_pattern(&mut nested_bindings)?;
+                            let guard = if self.take_word("if") {
+                                Some(self.expression(0)?)
+                            } else {
+                                None
+                            };
+                            self.symbol('=')?;
+                            self.symbol('>')?;
+                            let result = self.expression(0)?;
+                            Ok::<_, String>((
+                                MatchPattern {
+                                    value,
+                                    guard,
+                                    bindings: Vec::new(),
+                                    payload_tests: Vec::new(),
+                                    nested_patterns: Vec::new(),
+                                    nested_bindings,
+                                },
+                                result,
+                            ))
+                        })();
+                        self.leave_scope();
+                        arms.push(parsed?);
+                    }
+                    self.take(Token::Symbol(','));
+                    if fallback.is_some() && self.peek() != &Token::Symbol('}') {
+                        return Err(self.position().error("unreachable switch branch after '_'"));
+                    }
+                }
+                if arms.is_empty() && fallback.is_none() {
+                    return Err(position.error("switch requires at least one branch"));
+                }
+                Expr::Switch(Box::new(subject), arms, fallback)
+            }
             Token::Word(value) if value == "try" => {
                 self.try_depth += 1;
                 let body = self.block();
@@ -1052,16 +1249,18 @@ impl Parser<'_> {
             Token::Symbol('-') => {
                 // Read the negative magnitude directly to allow i64::MIN.
                 if let Token::Number(value) = self.peek() {
-                    if value.contains(['.', 'e', 'E']) {
-                        let decimal = Expr::Decimal(format!("-{value}"));
-                        self.next();
-                        return self.finish_expression(decimal, min_precedence, position);
-                    }
-                    let number = format!("-{value}")
-                        .parse()
-                        .map_err(|_| position.error("integer literal is too large"))?;
+                    let value = value.clone();
                     self.next();
-                    Expr::Integer(number)
+                    if self.peek() == &Token::Symbol('^')
+                        || (self.peek() == &Token::Symbol('*')
+                            && self.tokens.get(self.cursor + 1).map(|token| &token.0)
+                                == Some(&Token::Symbol('*')))
+                    {
+                        let number = self.number_expression(value, false, position)?;
+                        Expr::Negate(Box::new(self.expression_tail(number, 5)?))
+                    } else {
+                        self.number_expression(value, true, position)?
+                    }
                 } else {
                     Expr::Negate(Box::new(self.expression(5)?))
                 }
@@ -1075,6 +1274,17 @@ impl Parser<'_> {
                 inner
             }
             Token::Word(name) => {
+                if let Some(function) =
+                    name.strip_prefix(super::macro_syntax::DEFINITION_FUNCTION_PREFIX)
+                    && self.peek() == &Token::Symbol('(')
+                {
+                    let call = Expr::Call(self.arguments_with_binding(
+                        function.to_owned(),
+                        position,
+                        true,
+                    )?);
+                    return self.finish_expression(call, min_precedence, position);
+                }
                 if let Some(query) = self.alias_query(&name, position)? {
                     return self.finish_expression(query, min_precedence, position);
                 }
@@ -1096,7 +1306,46 @@ impl Parser<'_> {
                     let value = definition.variants.get(&variant).copied().ok_or_else(|| {
                         variant_position.error(format!("enum '{name}' has no variant '{variant}'"))
                     })?;
-                    Expr::EnumVariant(definition.ty, value)
+                    let ty = definition.ty;
+                    let fields = definition.payloads[value as usize].clone();
+                    if self.take(Token::Symbol('(')) {
+                        if fields.is_empty() {
+                            return Err(variant_position
+                                .error(format!("enum variant '{variant}' has no payload")));
+                        }
+                        let mut arguments = Vec::new();
+                        if !self.take(Token::Symbol(')')) {
+                            loop {
+                                let argument = self.argument()?;
+                                let (name, value) = match argument {
+                                    Expr::NamedArgument(name, value) => (name, *value),
+                                    value => (
+                                        fields
+                                            .get(arguments.len())
+                                            .ok_or_else(|| {
+                                                variant_position.error(format!(
+                                                    "too many payload arguments for '{variant}'"
+                                                ))
+                                            })?
+                                            .name
+                                            .clone(),
+                                        value,
+                                    ),
+                                };
+                                arguments.push((name, value));
+                                if self.take(Token::Symbol(')')) {
+                                    break;
+                                }
+                                self.symbol(',')?;
+                            }
+                        }
+                        Expr::EnumPayload(ty, value, arguments)
+                    } else if fields.is_empty() {
+                        Expr::EnumVariant(ty, value)
+                    } else {
+                        return Err(variant_position
+                            .error(format!("enum variant '{variant}' requires a payload")));
+                    }
                 } else if self.classes.contains_key(&name) && self.peek() == &Token::Symbol('(') {
                     self.next();
                     let mut fields = Vec::new();
@@ -1112,6 +1361,25 @@ impl Parser<'_> {
                         }
                     }
                     Expr::Construct(self.classes[&name].id, fields)
+                } else if self.bindings.contains_key(&name) && self.peek() == &Token::Symbol('(') {
+                    let slot = self.variable(&name, true, position)?;
+                    self.symbol('(')?;
+                    let mut arguments = Vec::new();
+                    if !self.take(Token::Symbol(')')) {
+                        loop {
+                            arguments.push(self.argument()?);
+                            if self.take(Token::Symbol(')')) {
+                                break;
+                            }
+                            self.symbol(',')?;
+                        }
+                    }
+                    Expr::MethodCall(
+                        Box::new(Expr::Variable(slot)),
+                        "call".into(),
+                        arguments,
+                        position,
+                    )
                 } else if self.peek() == &Token::Symbol('(') {
                     Expr::Call(self.arguments(name, position)?)
                 } else {
@@ -1141,6 +1409,27 @@ impl Parser<'_> {
 
     fn expression_tail(&mut self, mut left: Expr, min_precedence: u8) -> Result<Expr, String> {
         loop {
+            if min_precedence <= 5 && self.take_word("as") {
+                let position = self.position();
+                let ty = self.type_name()?;
+                left = Expr::Cast(Box::new(left), ty, position);
+                continue;
+            }
+            if self.take(Token::Symbol('(')) {
+                let position = self.position();
+                let mut arguments = Vec::new();
+                if !self.take(Token::Symbol(')')) {
+                    loop {
+                        arguments.push(self.argument()?);
+                        if self.take(Token::Symbol(')')) {
+                            break;
+                        }
+                        self.symbol(',')?;
+                    }
+                }
+                left = Expr::MethodCall(Box::new(left), "call".into(), arguments, position);
+                continue;
+            }
             if self.take(Token::Symbol('[')) {
                 let position = self.position();
                 let index = self.expression(0)?;
@@ -1193,7 +1482,7 @@ impl Parser<'_> {
                 let mut arguments = Vec::new();
                 if !self.take(Token::Symbol(')')) {
                     loop {
-                        arguments.push(self.expression(0)?);
+                        arguments.push(self.argument()?);
                         if self.take(Token::Symbol(')')) {
                             break;
                         }
@@ -1233,6 +1522,7 @@ impl Parser<'_> {
                 _ => None,
             };
             let arithmetic = match self.peek() {
+                Token::Symbol('*') if next == Some(&Token::Symbol('*')) => Some(Operator::Power),
                 Token::Symbol(c) => arithmetic_operator(*c),
                 _ => None,
             };
@@ -1259,7 +1549,9 @@ impl Parser<'_> {
                 (2, if two { 2 } else { 1 }, 1)
             } else if let Some(op) = arithmetic {
                 (
-                    if matches!(
+                    if matches!(op, Operator::Power) {
+                        5
+                    } else if matches!(
                         op,
                         Operator::Multiply | Operator::Divide | Operator::Remainder
                     ) {
@@ -1267,7 +1559,11 @@ impl Parser<'_> {
                     } else {
                         3
                     },
-                    1,
+                    if matches!(op, Operator::Power) && self.peek() == &Token::Symbol('*') {
+                        2
+                    } else {
+                        1
+                    },
                     0,
                 )
             } else {
@@ -1279,7 +1575,11 @@ impl Parser<'_> {
             for _ in 0..consume {
                 self.next();
             }
-            let right = self.expression(precedence + 1)?;
+            let right = self.expression(if matches!(arithmetic, Some(Operator::Power)) {
+                precedence
+            } else {
+                precedence + 1
+            })?;
             left = match kind {
                 0 => Expr::Binary(arithmetic.unwrap(), Box::new(left), Box::new(right)),
                 1 => Expr::Compare(comparison.unwrap().0, Box::new(left), Box::new(right)),
@@ -1362,6 +1662,73 @@ impl Parser<'_> {
                         }),
                     );
                     return Err(missing.error("expected a variable name before '='"));
+                }
+                if let Token::Word(record_name) = self.peek()
+                    && self.records.contains(record_name)
+                    && self
+                        .tokens
+                        .get(self.cursor + 1)
+                        .is_some_and(|(token, _)| *token == Token::Symbol('('))
+                {
+                    let record_name = record_name.clone();
+                    let definition = &self.classes[&record_name];
+                    let record_type = Type::Class(definition.id);
+                    let fields = definition.fields.clone();
+                    self.next();
+                    self.symbol('(')?;
+                    let mut bindings = Vec::new();
+                    while !self.take(Token::Symbol(')')) {
+                        let field_position = self.position();
+                        let field_name = self.name()?;
+                        let field = fields
+                            .iter()
+                            .find(|field| field.name == field_name)
+                            .ok_or_else(|| {
+                                field_position.error(format!(
+                                    "record '{record_name}' has no field '{field_name}'"
+                                ))
+                            })?;
+                        if bindings
+                            .iter()
+                            .any(|(_, existing, _, _)| existing == &field_name)
+                        {
+                            return Err(field_position
+                                .error(format!("record field '{field_name}' is bound twice")));
+                        }
+                        self.symbol('=')?;
+                        let binding_name = self.name()?;
+                        bindings.push((binding_name, field_name, field.ty, field_position));
+                        if !self.take(Token::Symbol(',')) && self.peek() != &Token::Symbol(')') {
+                            return Err(self.position().error("expected ',' in record pattern"));
+                        }
+                    }
+                    self.symbol('=')?;
+                    let value = self.expression(0)?;
+                    let temporary = self.bind(
+                        format!("$record{}", self.types.len()),
+                        true,
+                        false,
+                        Some(record_type),
+                        position,
+                    )?;
+                    let mut statements = vec![Statement::Assign(
+                        temporary,
+                        Expr::Annotated(Box::new(value), record_type),
+                    )];
+                    for (binding_name, field_name, ty, field_position) in bindings {
+                        let slot =
+                            self.bind(binding_name, true, changeable, Some(ty), field_position)?;
+                        statements.push(Statement::Assign(
+                            slot,
+                            Expr::Field(
+                                Box::new(Expr::Variable(temporary)),
+                                field_name,
+                                field_position,
+                            ),
+                        ));
+                    }
+                    self.symbol(';')?;
+                    return Ok(Statement::If(Expr::Bool(true), statements, Vec::new()));
                 }
                 let name = self.name()?;
                 let declared = if self.take(Token::Symbol(':')) {
@@ -1506,7 +1873,16 @@ impl Parser<'_> {
                 if self.removed_variables.contains(&name) {
                     return Err(position.error(format!("variable '{name}' was removed")));
                 }
-                if self.symbol_aliases.contains_key(&name) {
+                if let Some(function) =
+                    name.strip_prefix(super::macro_syntax::DEFINITION_FUNCTION_PREFIX)
+                    && self.peek() == &Token::Symbol('(')
+                {
+                    Statement::Call(self.arguments_with_binding(
+                        function.to_owned(),
+                        position,
+                        true,
+                    )?)
+                } else if self.symbol_aliases.contains_key(&name) {
                     if self.peek() == &Token::Symbol('.')
                         && self
                             .tokens
@@ -1756,7 +2132,7 @@ impl Parser<'_> {
                         let mut arguments = Vec::new();
                         if !self.take(Token::Symbol(')')) {
                             loop {
-                                arguments.push(self.expression(0)?);
+                                arguments.push(self.argument()?);
                                 if self.take(Token::Symbol(')')) {
                                     break;
                                 }
@@ -1893,6 +2269,128 @@ impl Parser<'_> {
         }
         Ok(statements)
     }
+    fn block_expression_contents(&mut self, first_local: usize) -> Result<Expr, String> {
+        let mut statements = Vec::new();
+        loop {
+            if self.peek() == &Token::Symbol('}') {
+                return Err(self
+                    .position()
+                    .error("value-producing block needs a final expression"));
+            }
+            let start = self.cursor;
+            let statement_keyword = matches!(self.peek(), Token::Word(word) if matches!(word.as_str(), "var" | "variable" | "let" | "if" | "while" | "until" | "loop" | "for" | "match" | "break" | "continue" | "print" | "panic" | "warn" | "assert" | "exit" | "return"));
+            if !statement_keyword
+                && let Ok(value) = self.expression(0)
+                && self.take(Token::Symbol('}'))
+            {
+                return Ok(Expr::Block(
+                    statements,
+                    Box::new(value),
+                    (first_local..self.types.len()).collect(),
+                ));
+            }
+            self.cursor = start;
+            statements.push(self.statement()?);
+        }
+    }
+    fn nested_pattern(&mut self, bound: &mut Vec<usize>) -> Result<Expr, String> {
+        if self.peek().is_word("_") {
+            self.next();
+            return Ok(Expr::PatternWildcard);
+        }
+        if let Token::Word(name) = self.peek().clone() {
+            if self.classes.contains_key(&name)
+                && self
+                    .tokens
+                    .get(self.cursor + 1)
+                    .is_some_and(|(token, _)| *token == Token::Symbol('('))
+            {
+                self.next();
+                self.symbol('(')?;
+                let mut fields = Vec::new();
+                if !self.take(Token::Symbol(')')) {
+                    loop {
+                        let field = self.name()?;
+                        self.symbol('=')?;
+                        fields.push((field, self.nested_pattern(bound)?));
+                        if self.take(Token::Symbol(')')) {
+                            break;
+                        }
+                        self.symbol(',')?;
+                    }
+                }
+                return Ok(Expr::Construct(self.classes[&name].id, fields));
+            }
+            if self.enums.contains_key(&name)
+                && self
+                    .tokens
+                    .get(self.cursor + 1)
+                    .is_some_and(|(token, _)| *token == Token::Symbol('.'))
+            {
+                let position = self.position();
+                self.next();
+                self.symbol('.')?;
+                let variant_name = self.name()?;
+                let definition = &self.enums[&name];
+                let variant = *definition.variants.get(&variant_name).ok_or_else(|| {
+                    position.error(format!("enum '{name}' has no variant '{variant_name}'"))
+                })?;
+                let ty = definition.ty;
+                let fields = definition.payloads[variant as usize].clone();
+                if !self.take(Token::Symbol('(')) {
+                    return Ok(Expr::EnumVariant(ty, variant));
+                }
+                let mut values = Vec::new();
+                if !self.take(Token::Symbol(')')) {
+                    loop {
+                        let field = if let (
+                            Some((Token::Word(field), _)),
+                            Some((Token::Symbol('='), _)),
+                        ) = (
+                            self.tokens.get(self.cursor),
+                            self.tokens.get(self.cursor + 1),
+                        ) {
+                            let field = field.clone();
+                            self.next();
+                            self.next();
+                            field
+                        } else {
+                            fields
+                                .get(values.len())
+                                .ok_or_else(|| {
+                                    self.position().error("too many enum pattern fields")
+                                })?
+                                .name
+                                .clone()
+                        };
+                        values.push((field, self.nested_pattern(bound)?));
+                        if self.take(Token::Symbol(')')) {
+                            break;
+                        }
+                        self.symbol(',')?;
+                    }
+                }
+                return Ok(Expr::EnumPayload(ty, variant, values));
+            }
+            if !matches!(name.as_str(), "true" | "false" | "None")
+                && !self.bindings.get(&name).is_some_and(|binding| {
+                    self.position().syntax_context == 0
+                        || binding.declaration.syntax_context == self.position().syntax_context
+                })
+                && !self
+                    .tokens
+                    .get(self.cursor + 1)
+                    .is_some_and(|(token, _)| *token == Token::Symbol('('))
+            {
+                let position = self.position();
+                self.next();
+                let slot = self.bind(name, true, false, None, position)?;
+                bound.push(slot);
+                return Ok(Expr::Variable(slot));
+            }
+        }
+        self.expression(0)
+    }
     fn loop_block(&mut self) -> Result<Vec<Statement>, String> {
         self.loop_depth += 1;
         let result = self.block();
@@ -1976,16 +2474,148 @@ impl Parser<'_> {
                         self.symbol('>')?;
                         fallback = Some(self.block()?);
                     } else {
-                        let value = self.expression(0)?;
+                        let mut bindings = Vec::new();
+                        let mut payload_tests = Vec::new();
+                        let mut nested_patterns = Vec::new();
+                        let mut nested_bindings = Vec::new();
+                        let enum_pattern = match (
+                            self.tokens.get(self.cursor),
+                            self.tokens.get(self.cursor + 1),
+                        ) {
+                            (Some((Token::Word(name), _)), Some((Token::Symbol('.'), _))) => self
+                                .enums
+                                .get(name)
+                                .map(|definition| (name.clone(), definition.ty)),
+                            _ => None,
+                        };
+                        let record_pattern = match (
+                            self.tokens.get(self.cursor),
+                            self.tokens.get(self.cursor + 1),
+                        ) {
+                            (Some((Token::Word(name), _)), Some((Token::Symbol('('), _))) => {
+                                self.classes.get(name).is_some_and(|class| class.record)
+                            }
+                            _ => false,
+                        };
+                        let value = if let Some((name, ty)) = enum_pattern.clone() {
+                            self.enter_scope();
+                            self.next();
+                            self.symbol('.')?;
+                            let variant_position = self.position();
+                            let variant_name = self.name()?;
+                            let definition = &self.enums[&name];
+                            let variant =
+                                *definition.variants.get(&variant_name).ok_or_else(|| {
+                                    variant_position.error(format!(
+                                        "enum '{name}' has no variant '{variant_name}'"
+                                    ))
+                                })?;
+                            let fields = definition.payloads[variant as usize].clone();
+                            if self.take(Token::Symbol('(')) {
+                                if fields.is_empty() {
+                                    return Err(variant_position.error("variant has no payload"));
+                                }
+                                let mut used = HashSet::new();
+                                let mut positional = 0;
+                                if !self.take(Token::Symbol(')')) {
+                                    loop {
+                                        let (field, binding_position) = if let (
+                                            Some((Token::Word(field), position)),
+                                            Some((Token::Symbol('='), _)),
+                                        ) = (
+                                            self.tokens.get(self.cursor),
+                                            self.tokens.get(self.cursor + 1),
+                                        ) {
+                                            let field = field.clone();
+                                            let position = *position;
+                                            self.next();
+                                            self.next();
+                                            (field, position)
+                                        } else {
+                                            let position = self.position();
+                                            let field = fields
+                                                .get(positional)
+                                                .ok_or_else(|| {
+                                                    position.error("too many enum pattern fields")
+                                                })?
+                                                .name
+                                                .clone();
+                                            positional += 1;
+                                            (field, position)
+                                        };
+                                        let index = fields.iter().position(|candidate| candidate.name == field).ok_or_else(|| binding_position.error(format!("variant '{variant_name}' has no field '{field}'")))?;
+                                        if !used.insert(index) {
+                                            return Err(binding_position.error(format!(
+                                                "duplicate enum pattern field '{field}'"
+                                            )));
+                                        }
+                                        if self.peek().is_word("_") {
+                                            self.next();
+                                        } else if matches!(self.peek(), Token::Word(name) if self.classes.contains_key(name) || self.enums.contains_key(name))
+                                        {
+                                            nested_patterns.push((
+                                                index,
+                                                self.nested_pattern(&mut nested_bindings)?,
+                                            ));
+                                        } else if matches!(self.peek(), Token::Word(name) if !matches!(name.as_str(), "true" | "false" | "None"))
+                                        {
+                                            let binding = self.name()?;
+                                            let slot = self.bind(
+                                                binding,
+                                                true,
+                                                false,
+                                                Some(fields[index].ty),
+                                                binding_position,
+                                            )?;
+                                            bindings.push((slot, index));
+                                        } else {
+                                            payload_tests.push((index, self.expression(0)?));
+                                        }
+                                        if self.take(Token::Symbol(')')) {
+                                            break;
+                                        }
+                                        self.symbol(',')?;
+                                    }
+                                }
+                                if used.len() != fields.len() {
+                                    return Err(variant_position
+                                        .error("enum pattern must bind every payload field"));
+                                }
+                            } else if !fields.is_empty() {
+                                return Err(
+                                    variant_position.error("payload variant requires a pattern")
+                                );
+                            }
+                            Expr::EnumVariant(ty, variant)
+                        } else if record_pattern {
+                            self.enter_scope();
+                            self.nested_pattern(&mut nested_bindings)?
+                        } else {
+                            self.expression(0)?
+                        };
                         let guard = if self.take_word("if") {
                             Some(self.expression(0)?)
                         } else {
                             None
                         };
-                        let pattern = adamantium_ast::mature::MatchPattern { value, guard };
+                        let pattern = adamantium_ast::mature::MatchPattern {
+                            value,
+                            guard,
+                            bindings,
+                            payload_tests,
+                            nested_patterns,
+                            nested_bindings,
+                        };
                         self.symbol('=')?;
                         self.symbol('>')?;
-                        arms.push((pattern, self.block()?));
+                        let body = if enum_pattern.is_some() || record_pattern {
+                            let result = self.block_contents();
+                            self.leave_scope();
+                            result?
+                        } else {
+                            self.block()?
+                        };
+                        arms.push((pattern, body));
                     }
                     self.take(Token::Symbol(','));
                     if fallback.is_some() && self.peek() != &Token::Symbol('}') {
@@ -2062,16 +2692,17 @@ impl Parser<'_> {
         self.scopes.clear();
         self.enter_scope();
         let mut optional_parameters = Vec::new();
+        let mut parameter_defaults = Vec::new();
         let function_position = self.position();
-        if let Some((_, id)) = &owner {
-            self.bind(
-                "self".into(),
-                true,
-                true,
-                Some(Type::Class(*id)),
-                function_position,
-            )?;
+        if let Some((name, id)) = &owner {
+            let self_ty = if self.enums.contains_key(name) {
+                Type::Enum(*id)
+            } else {
+                Type::Class(*id)
+            };
+            self.bind("self".into(), true, true, Some(self_ty), function_position)?;
             optional_parameters.push(false);
+            parameter_defaults.push(None);
         }
         self.word("fun")?;
         let source_name = self.name()?;
@@ -2101,12 +2732,6 @@ impl Parser<'_> {
             loop {
                 let position = self.position();
                 let optional = self.take(Token::Symbol('$'));
-                if found_optional && !optional {
-                    return Err(
-                        position.error("required parameters cannot follow optional parameters")
-                    );
-                }
-                found_optional |= optional;
                 let parameter = self.name()?;
                 self.symbol(':')?;
                 let mut ty = self.type_name()?;
@@ -2117,7 +2742,36 @@ impl Parser<'_> {
                     ty = Type::Optional(ty.id());
                 }
                 self.bind(parameter, true, true, Some(ty), position)?;
-                optional_parameters.push(optional);
+                let default = if self.take(Token::Symbol('=')) {
+                    if owner.is_none() && source_name == "main" {
+                        return Err(position.error("main parameter defaults are not supported"));
+                    }
+                    let value = self.expression(0)?;
+                    if !matches!(
+                        value.unspanned(),
+                        Expr::Bool(_)
+                            | Expr::Char(_)
+                            | Expr::Decimal(_)
+                            | Expr::Integer(_)
+                            | Expr::String(_)
+                            | Expr::None
+                            | Expr::EnumVariant(..)
+                    ) {
+                        return Err(position.error("expected a literal parameter default"));
+                    }
+                    Some(value)
+                } else {
+                    None
+                };
+                let omittable = optional || default.is_some();
+                if found_optional && !omittable {
+                    return Err(
+                        position.error("required parameters cannot follow optional parameters")
+                    );
+                }
+                found_optional |= omittable;
+                optional_parameters.push(omittable);
+                parameter_defaults.push(default);
                 if self.take(Token::Symbol(')')) {
                     break;
                 }
@@ -2184,9 +2838,44 @@ impl Parser<'_> {
             self.result_name = Some(result_name);
             Some(slot)
         };
-        self.symbol('{')?;
         let mut statements = Vec::new();
         let mut positions = Vec::new();
+        let mut postconditions = Vec::new();
+        while self.peek().is_word("requires") || self.peek().is_word("ensures") {
+            let position = self.position();
+            let post = self.take_word("ensures");
+            if !post {
+                self.word("requires")?;
+            }
+            self.symbol('(')?;
+            let result_binding = self
+                .result_name
+                .as_ref()
+                .and_then(|name| self.bindings.get_mut(name));
+            let initialized = result_binding.as_ref().map(|binding| binding.initialized);
+            if let Some(binding) = result_binding {
+                binding.initialized = post;
+            }
+            let condition = self.expression(0)?;
+            if let (Some(name), Some(initialized)) = (&self.result_name, initialized) {
+                self.bindings.get_mut(name).unwrap().initialized = initialized;
+            }
+            self.symbol(')')?;
+            let kind = if post {
+                "postcondition"
+            } else {
+                "precondition"
+            };
+            let message = Expr::String(format!("{kind} failed in {source_name}").into_bytes());
+            let check = Statement::Assert(condition, Some(message), position);
+            if post {
+                postconditions.push((check, position));
+            } else {
+                statements.push(check);
+                positions.push(position);
+            }
+        }
+        self.symbol('{')?;
         let mut async_kind = AsyncKind::Ordinary;
         for decorator in decorators {
             if matches!(decorator.name.as_str(), "$asyncfun" | "$asynclistener") {
@@ -2273,13 +2962,21 @@ impl Parser<'_> {
             name,
             parameters,
             optional_parameters,
+            parameter_defaults,
             result,
+            postconditions,
             statements,
             positions,
             types: self.types.clone(),
             bindings: self.declarations.clone(),
             position: function_position,
-            owner: owner.map(|(_, id)| id),
+            owner: owner.map(|(name, id)| {
+                if self.enums.contains_key(&name) {
+                    Type::Enum(id)
+                } else {
+                    Type::Class(id)
+                }
+            }),
         })
     }
     fn enum_declaration(&mut self) -> Result<String, String> {
@@ -2295,8 +2992,28 @@ impl Parser<'_> {
         if self.traits.contains_key(&name) {
             return Err(position.error(format!("'{name}' is already declared as a trait")));
         }
+        let mut traits = Vec::new();
+        if self.take_word("implements") {
+            loop {
+                let trait_position = self.position();
+                let trait_name = self.name()?;
+                if !self.traits.contains_key(&trait_name) {
+                    return Err(trait_position.error(format!("unknown trait '{trait_name}'")));
+                }
+                if traits.contains(&trait_name) {
+                    return Err(
+                        trait_position.error(format!("trait '{trait_name}' is listed twice"))
+                    );
+                }
+                traits.push(trait_name);
+                if !self.take(Token::Symbol(',')) {
+                    break;
+                }
+            }
+        }
         self.symbol('{')?;
         let mut variants = HashMap::new();
+        let mut payloads = Vec::new();
         if self.peek() == &Token::Symbol('}') {
             return Err(self
                 .position()
@@ -2311,6 +3028,41 @@ impl Parser<'_> {
                     variant_position.error(format!("enum variant '{variant}' is already declared"))
                 );
             }
+            let mut fields = Vec::new();
+            if self.take(Token::Symbol('(')) && !self.take(Token::Symbol(')')) {
+                loop {
+                    let field_position = self.position();
+                    let named = self
+                        .tokens
+                        .get(self.cursor + 1)
+                        .is_some_and(|(token, _)| *token == Token::Symbol(':'));
+                    let (field, ty) = if named {
+                        let name = self.name()?;
+                        self.symbol(':')?;
+                        (name, self.type_name()?)
+                    } else {
+                        (format!("_{}", fields.len()), self.type_name()?)
+                    };
+                    if fields
+                        .iter()
+                        .any(|existing: &ClassField| existing.name == field)
+                    {
+                        return Err(
+                            field_position.error(format!("duplicate payload field '{field}'"))
+                        );
+                    }
+                    fields.push(ClassField {
+                        name: field,
+                        ty,
+                        public: true,
+                    });
+                    if self.take(Token::Symbol(')')) {
+                        break;
+                    }
+                    self.symbol(',')?;
+                }
+            }
+            payloads.push(fields);
             if self.take(Token::Symbol('}')) {
                 break;
             }
@@ -2325,6 +3077,8 @@ impl Parser<'_> {
             EnumDefinition {
                 ty: Type::Enum(id),
                 variants,
+                payloads,
+                traits,
             },
         );
         Ok(name)
@@ -2340,9 +3094,40 @@ impl Parser<'_> {
         {
             return Err(position.error(format!("type name '{name}' is already declared")));
         }
+        let mut methods: Vec<TraitMethod> = Vec::new();
+        if self.take(Token::Symbol(':')) {
+            loop {
+                let position = self.position();
+                let parent = self.name()?;
+                let inherited = self.traits.get(&parent).ok_or_else(|| {
+                    position.error(format!(
+                        "supertrait '{parent}' must be declared before '{name}'"
+                    ))
+                })?;
+                for required in &inherited.methods {
+                    if let Some(existing) = methods.iter_mut().find(|m| m.name == required.name) {
+                        if existing.parameters != required.parameters
+                            || existing.result != required.result
+                            || matches!((existing.default_start, required.default_start), (Some(a), Some(b)) if a != b)
+                        {
+                            return Err(position.error(format!(
+                                "conflicting inherited method '{}'",
+                                required.name
+                            )));
+                        }
+                        existing.default_start = existing.default_start.or(required.default_start);
+                    } else {
+                        methods.push(required.clone());
+                    }
+                }
+                if !self.take(Token::Symbol('+')) {
+                    break;
+                }
+            }
+        }
         self.symbol('{')?;
-        let mut methods = Vec::new();
         while !self.take(Token::Symbol('}')) {
+            let method_start = self.cursor;
             let method_position = self.position();
             self.word("fun")?;
             let method_name = self.name()?;
@@ -2373,7 +3158,23 @@ impl Parser<'_> {
             self.name()?;
             self.symbol(':')?;
             let result = self.type_name()?;
-            self.symbol(';')?;
+            let default_start = if self.take(Token::Symbol(';')) {
+                None
+            } else {
+                self.symbol('{')?;
+                let mut depth = 1;
+                while depth > 0 {
+                    match self.next() {
+                        Token::End => {
+                            return Err(method_position.error("unterminated default trait method"));
+                        }
+                        Token::Symbol('{') => depth += 1,
+                        Token::Symbol('}') => depth -= 1,
+                        _ => (),
+                    }
+                }
+                Some(method_start)
+            };
             if methods
                 .iter()
                 .any(|method: &TraitMethod| method.name == method_name)
@@ -2382,6 +3183,7 @@ impl Parser<'_> {
                     .error(format!("trait method '{method_name}' is declared twice")));
             }
             methods.push(TraitMethod {
+                default_start,
                 name: method_name,
                 parameters,
                 result,
@@ -2394,7 +3196,75 @@ impl Parser<'_> {
             .insert(name.clone(), TraitDefinition { methods });
         Ok(name)
     }
-    fn class_declaration(&mut self, decorators: &[Decorator]) -> Result<Vec<Function>, String> {
+    fn extension_declaration(&mut self) -> Result<Vec<Function>, String> {
+        self.word("extension")?;
+        let position = self.position();
+        let name = self.name()?;
+        let target = self
+            .classes
+            .get(&name)
+            .map(|class| Type::Class(class.id))
+            .or_else(|| self.enums.get(&name).map(|definition| definition.ty))
+            .ok_or_else(|| {
+                position.error(format!(
+                    "extension target '{name}' must be a declared class or enum"
+                ))
+            })?;
+        let id = match target {
+            Type::Class(id) | Type::Enum(id) => id,
+            _ => unreachable!(),
+        };
+        self.symbol('{')?;
+        let mut functions = Vec::new();
+        while !self.take(Token::Symbol('}')) {
+            let public = self.take_word("pub");
+            if !public {
+                self.take_word("priv");
+            }
+            let method_position = self.position();
+            let method_name = match self.tokens.get(self.cursor + 1) {
+                Some((Token::Word(name), _)) if self.peek().is_word("fun") => name.clone(),
+                _ => return Err(method_position.error("expected an extension method")),
+            };
+            if matches!(
+                method_name.as_str(),
+                "__new__" | "__change__" | "__remove__"
+            ) {
+                return Err(method_position.error("extension cannot define lifecycle methods"));
+            }
+            if self.classes.get(&name).is_some_and(|class| {
+                class
+                    .methods
+                    .iter()
+                    .any(|method| method.name == method_name)
+            }) || self
+                .extensions
+                .iter()
+                .any(|(receiver, method)| *receiver == target && method.name == method_name)
+            {
+                return Err(
+                    method_position.error(format!("ambiguous extension method '{method_name}'"))
+                );
+            }
+            let function = self.function_owned(Some((name.clone(), id)), &[])?;
+            self.extensions.push((
+                target,
+                ClassMethod {
+                    listener: false,
+                    name: method_name,
+                    function: function.name.clone(),
+                    public,
+                },
+            ));
+            functions.push(function);
+        }
+        Ok(functions)
+    }
+    fn class_declaration(
+        &mut self,
+        decorators: &[Decorator],
+        record: bool,
+    ) -> Result<Vec<Function>, String> {
         let async_class = decorators.iter().any(|d| d.name == "$asyncclass");
         for attribute in decorators {
             if attribute.name == "$asyncclass"
@@ -2408,10 +3278,10 @@ impl Parser<'_> {
                 return Err(attribute.position.error("use asyncclass on a class"));
             }
         }
-        self.word("class")?;
+        self.word(if record { "record" } else { "class" })?;
         let position = self.position();
         let name = self.name()?;
-        if self.classes.contains_key(&name) {
+        if !self.defined_classes.insert(name.clone()) {
             return Err(position.error(format!("class '{name}' is already declared")));
         }
         if self.enums.contains_key(&name) {
@@ -2423,11 +3293,18 @@ impl Parser<'_> {
         if self.traits.contains_key(&name) {
             return Err(position.error(format!("'{name}' is already declared as a trait")));
         }
-        let id = self.classes.len() as u32;
+        let id = self
+            .classes
+            .get(&name)
+            .map_or(self.classes.len() as u32, |class| class.id);
+        if record {
+            self.records.insert(name.clone());
+        }
         self.classes.insert(
             name.clone(),
             ClassDefinition {
                 async_class,
+                record,
                 id,
                 name: name.clone(),
                 fields: Vec::new(),
@@ -2439,7 +3316,7 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         if !self.take(Token::Symbol(')')) {
             loop {
-                let public = self.take_word("pub");
+                let public = self.take_word("pub") || record;
                 if !public {
                     self.take_word("priv");
                 }
@@ -2448,10 +3325,27 @@ impl Parser<'_> {
                 let field = self.name()?;
                 self.symbol(':')?;
                 let mut ty = self.type_name()?;
-                if matches!(ty, Type::Class(_)) && !optional {
+                if let Type::Class(target) = ty
+                    && !optional
+                    && !record
+                    && !self
+                        .classes
+                        .values()
+                        .any(|definition| definition.id == target && definition.record)
+                {
                     return Err(field_position.error(
                         "class-typed fields are not supported yet because class copies must be independent",
                     ));
+                }
+                if record
+                    && let Type::Class(target) = ty
+                    && !self
+                        .classes
+                        .values()
+                        .any(|definition| definition.id == target && definition.record)
+                {
+                    return Err(field_position
+                        .error("record fields can contain records, but not mutable classes"));
                 }
                 if optional {
                     if ty.id() > u32::MAX >> 3 {
@@ -2573,6 +3467,35 @@ impl Parser<'_> {
             functions.push(function);
         }
         self.symbol('}')?;
+        let mut defaults = std::collections::BTreeMap::new();
+        for trait_name in &implemented_traits {
+            for requirement in &self.traits[trait_name].methods {
+                if let Some(start) = requirement.default_start
+                    && !methods.iter().any(|method| method.name == requirement.name)
+                    && defaults
+                        .insert(requirement.name.clone(), start)
+                        .is_some_and(|previous| previous != start)
+                {
+                    return Err(position.error(format!(
+                        "ambiguous default for '{}'; declare a method on class '{name}'",
+                        requirement.name
+                    )));
+                }
+            }
+        }
+        let resume = self.cursor;
+        for (method_name, start) in defaults {
+            self.cursor = start;
+            let function = self.function_owned(Some((name.clone(), id)), &[])?;
+            methods.push(ClassMethod {
+                listener: false,
+                name: method_name,
+                function: function.name.clone(),
+                public: true,
+            });
+            functions.push(function);
+        }
+        self.cursor = resume;
         for trait_name in &implemented_traits {
             for requirement in &self.traits[trait_name].methods {
                 let method = methods
@@ -2609,6 +3532,55 @@ impl Parser<'_> {
                     )));
                 }
             }
+        }
+        if record && !methods.iter().any(|method| method.name == "__eq__") {
+            let mut comparisons = self.classes[&name].fields.iter().map(|field| {
+                let left = Expr::Field(Box::new(Expr::Variable(0)), field.name.clone(), position);
+                let right = Expr::Field(Box::new(Expr::Variable(1)), field.name.clone(), position);
+                if matches!(field.ty, Type::Class(_)) {
+                    Expr::MethodCall(Box::new(left), "__eq__".into(), vec![right], position)
+                } else {
+                    Expr::Compare(Comparison::Equal, Box::new(left), Box::new(right))
+                }
+            });
+            let condition = comparisons
+                .next()
+                .map(|first| {
+                    comparisons.fold(first, |left, right| {
+                        Expr::Logical(LogicalOperator::And, Box::new(left), Box::new(right))
+                    })
+                })
+                .unwrap_or(Expr::Bool(true));
+            let function_name = format!("{name}____eq__");
+            functions.push(Function {
+                async_kind: AsyncKind::Ordinary,
+                name: function_name.clone(),
+                parameters: 2,
+                parameter_defaults: vec![None, None],
+                optional_parameters: vec![false, false],
+                result: Some(2),
+                postconditions: Vec::new(),
+                statements: vec![Statement::Assign(2, condition)],
+                positions: vec![position],
+                types: vec![
+                    Some(Type::Class(id)),
+                    Some(Type::Class(id)),
+                    Some(Type::Bool),
+                ],
+                bindings: vec![
+                    ("self".into(), position),
+                    ("other".into(), position),
+                    ("result".into(), position),
+                ],
+                position,
+                owner: Some(Type::Class(id)),
+            });
+            methods.push(ClassMethod {
+                listener: false,
+                name: "__eq__".into(),
+                function: function_name,
+                public: true,
+            });
         }
         self.classes.get_mut(&name).unwrap().methods = methods;
         Ok(functions)
@@ -2762,14 +3734,14 @@ pub fn parse_modules_with_report(
                     if depth == 0
                         && matches!(
                             keyword.as_str(),
-                            "fun" | "enum" | "class" | "define" | "trait"
+                            "fun" | "enum" | "class" | "record" | "define" | "trait"
                         ) =>
                 {
                     if let Token::Word(name) = &tokens[index + 1].0 {
                         let kind = match keyword.as_str() {
                             "fun" => ExportKind::Function,
                             "enum" => ExportKind::Enum,
-                            "class" => ExportKind::Class,
+                            "class" | "record" => ExportKind::Class,
                             "define" => ExportKind::TypeAlias,
                             _ => ExportKind::Trait,
                         };
@@ -2891,8 +3863,23 @@ pub fn parse_modules_with_report(
             index += 1;
         }
 
+        let mut known_types = super::macro_syntax::definition_types(&tokens);
+        known_types.extend(
+            imports
+                .iter()
+                .filter(|(_, (_, kind, _))| {
+                    matches!(
+                        kind,
+                        ExportKind::Class | ExportKind::Enum | ExportKind::TypeAlias
+                    )
+                })
+                .map(|(name, _)| name.clone()),
+        );
+        let macro_locals = super::macro_syntax::definition_local_references(&tokens, &known_types);
         let mut index = 0;
         let mut depth = 0;
+        let mut pending_macro_body = false;
+        let mut macro_body_depth = None;
         while index < tokens.len() {
             if removed.contains(&index) {
                 index += 1;
@@ -2901,11 +3888,18 @@ pub fn parse_modules_with_report(
             if tokens[index].0 == Token::End {
                 break;
             }
+            if depth == 0 && tokens[index].0.is_word("macro") {
+                pending_macro_body = true;
+            }
+            if pending_macro_body && tokens[index].0 == Token::Symbol('{') {
+                macro_body_depth = Some(depth + 1);
+                pending_macro_body = false;
+            }
             if depth == 0
                 && matches!(&tokens[index].0, Token::Word(word) if word == "pub" || word == "priv")
                 && tokens
                     .get(index + 1)
-                    .is_some_and(|token| matches!(&token.0, Token::Word(word) if matches!(word.as_str(), "fun" | "class" | "enum")))
+                    .is_some_and(|token| matches!(&token.0, Token::Word(word) if matches!(word.as_str(), "fun" | "class" | "record" | "enum")))
             {
                 index += 1;
                 continue;
@@ -2955,18 +3949,20 @@ pub fn parse_modules_with_report(
                 }) && before_previous.is_some_and(|(token, _)| {
                     matches!(token, Token::Word(word) if word == "var" || word == "variable" || word == "let")
                 }));
-                if variable_declaration {
+                if variable_declaration && macro_body_depth.is_none() {
                     return Err(position.error(format!(
                         "variable '{name}' conflicts with an imported symbol"
                     )));
                 }
             }
             if let Token::Word(name) = &token
+                && !macro_locals[index]
+                && (index == 0 || tokens[index - 1].0 != Token::Symbol('$'))
                 && let Some((canonical, kind, _)) = local.get(name).or_else(|| imports.get(name))
             {
                 let declaration = depth == 0
                     && index > 0
-                    && matches!(&tokens[index - 1].0, Token::Word(word) if matches!(word.as_str(), "fun" | "enum" | "class" | "define" | "trait"));
+                    && matches!(&tokens[index - 1].0, Token::Word(word) if matches!(word.as_str(), "fun" | "enum" | "class" | "record" | "define" | "trait"));
                 let next = tokens.get(index + 1).map(|value| &value.0);
                 let previous = index
                     .checked_sub(1)
@@ -2983,10 +3979,12 @@ pub fn parse_modules_with_report(
                     ExportKind::Enum => {
                         matches!(next, Some(Token::Symbol('.')))
                             || matches!(previous, Some(Token::Symbol(':') | Token::Symbol('[')))
+                            || matches!(previous, Some(Token::Word(word)) if word == "as")
                     }
                     ExportKind::Class => {
                         matches!(next, Some(Token::Symbol('(') | Token::Symbol('<')))
                             || matches!(previous, Some(Token::Symbol(':') | Token::Symbol('[')))
+                            || matches!(previous, Some(Token::Word(word)) if word == "as")
                     }
                     ExportKind::TypeAlias => {
                         matches!(
@@ -2995,10 +3993,14 @@ pub fn parse_modules_with_report(
                         ) || (matches!(previous, Some(Token::Symbol('(')))
                             && index >= 2
                             && tokens[index - 2].0.is_word("as"))
+                            || matches!(previous, Some(Token::Word(word)) if word == "as")
                     }
                     ExportKind::Trait => {
                         matches!(previous, Some(Token::Word(word)) if word == "implements")
-                            || matches!(previous, Some(Token::Symbol(':') | Token::Symbol('[')))
+                            || matches!(
+                                previous,
+                                Some(Token::Symbol(':') | Token::Symbol('[') | Token::Symbol('+'))
+                            )
                             || (matches!(previous, Some(Token::Symbol(',')))
                                 && tokens[..index]
                                     .iter()
@@ -3015,7 +4017,12 @@ pub fn parse_modules_with_report(
             }
             match token {
                 Token::Symbol('{') => depth += 1,
-                Token::Symbol('}') => depth -= 1,
+                Token::Symbol('}') => {
+                    if macro_body_depth == Some(depth) {
+                        macro_body_depth = None;
+                    }
+                    depth -= 1;
+                }
                 _ => (),
             }
             combined.push((token, position));
@@ -3029,6 +4036,7 @@ pub fn parse_modules_with_report(
             module: 0,
             line: 1,
             column: 1,
+            syntax_context: 0,
         },
     ));
     parse_tokens(combined, professional, files, report)
@@ -3043,13 +4051,103 @@ pub fn parse(source: &str) -> Result<Program, String> {
     )
 }
 
+fn predeclare_class_fields(parser: &mut Parser<'_>) {
+    let mut declarations = Vec::new();
+    let mut depth = 0usize;
+    for index in 0..parser.tokens.len().saturating_sub(2) {
+        if depth == 0
+            && matches!(&parser.tokens[index].0, Token::Word(kind) if matches!(kind.as_str(), "class" | "record"))
+            && let Token::Word(name) = &parser.tokens[index + 1].0
+            && parser.tokens[index + 2].0 == Token::Symbol('(')
+        {
+            let record = parser.tokens[index].0.is_word("record");
+            let name = name.clone();
+            if !parser.classes.contains_key(&name) {
+                let id = parser.classes.len() as u32;
+                if record {
+                    parser.records.insert(name.clone());
+                }
+                parser.classes.insert(
+                    name.clone(),
+                    ClassDefinition {
+                        async_class: false,
+                        record,
+                        id,
+                        name: name.clone(),
+                        fields: Vec::new(),
+                        methods: Vec::new(),
+                        traits: Vec::new(),
+                    },
+                );
+            }
+            declarations.push((name, record, index + 2));
+        }
+        match parser.tokens[index].0 {
+            Token::Symbol('{') => depth += 1,
+            Token::Symbol('}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    for (name, record, open) in declarations {
+        let mut fields = Vec::new();
+        let mut cursor = open + 1;
+        let mut valid = true;
+        while cursor < parser.tokens.len() && parser.tokens[cursor].0 != Token::Symbol(')') {
+            let public = parser.tokens[cursor].0.is_word("pub") || record;
+            if parser.tokens[cursor].0.is_word("pub") || parser.tokens[cursor].0.is_word("priv") {
+                cursor += 1;
+            }
+            let optional =
+                parser.tokens.get(cursor).map(|token| &token.0) == Some(&Token::Symbol('&'));
+            if optional {
+                cursor += 1;
+            }
+            let Some((Token::Word(field), _)) = parser.tokens.get(cursor) else {
+                valid = false;
+                break;
+            };
+            let field = field.clone();
+            cursor += 1;
+            if parser.tokens.get(cursor).map(|token| &token.0) != Some(&Token::Symbol(':')) {
+                valid = false;
+                break;
+            }
+            parser.cursor = cursor + 1;
+            let Ok(mut ty) = parser.type_name() else {
+                valid = false;
+                break;
+            };
+            if optional {
+                ty = Type::Optional(ty.id());
+            }
+            fields.push(ClassField {
+                name: field,
+                ty,
+                public,
+            });
+            cursor = parser.cursor;
+            if parser.tokens.get(cursor).map(|token| &token.0) == Some(&Token::Symbol(',')) {
+                cursor += 1;
+            } else if parser.tokens.get(cursor).map(|token| &token.0) != Some(&Token::Symbol(')')) {
+                valid = false;
+                break;
+            }
+        }
+        if valid && let Some(class) = parser.classes.get_mut(&name) {
+            class.fields = fields;
+        }
+    }
+    parser.cursor = 0;
+}
+
 fn parse_tokens(
     tokens: Vec<(Token, Position)>,
     professional: bool,
     files: &[(String, String)],
     report: &super::diagnostics::DiagnosticReport,
 ) -> Result<Program, String> {
-    let tokens = expand_generics(tokens)?;
+    let tokens =
+        super::closure_syntax::expand(expand_generics(super::macro_syntax::expand(tokens)?)?)?;
     let mut parser = Parser {
         files,
         report,
@@ -3064,6 +4162,10 @@ fn parse_tokens(
         declarations: Vec::new(),
         enums: HashMap::new(),
         classes: HashMap::new(),
+        defined_classes: HashSet::new(),
+        callable_result_classes: HashSet::new(),
+        extensions: Vec::new(),
+        records: HashSet::new(),
         traits: HashMap::new(),
         type_aliases: adamantium_types::prelude_aliases()
             .into_iter()
@@ -3075,6 +4177,7 @@ fn parse_tokens(
         symbol_aliases: HashMap::new(),
         scopes: Vec::new(),
     };
+    predeclare_class_fields(&mut parser);
     let mut functions = Vec::new();
     let mut signatures = HashMap::new();
     while parser.peek() != &Token::End {
@@ -3098,7 +4201,7 @@ fn parse_tokens(
         }
         if matches!(parser.peek(), Token::Word(word) if word == "pub" || word == "priv") {
             parser.next();
-            if !matches!(parser.peek(), Token::Word(word) if matches!(word.as_str(), "fun" | "class" | "enum"))
+            if !matches!(parser.peek(), Token::Word(word) if matches!(word.as_str(), "fun" | "class" | "record" | "enum"))
             {
                 return Err(
                     position.error("pub and priv can annotate only functions, classes and enums")
@@ -3128,7 +4231,33 @@ fn parse_tokens(
             }
             continue;
         }
-        if parser.peek().is_word("class") {
+        if parser.peek().is_word("extension") {
+            if !decorators.is_empty() {
+                return Err(position.error("extensions cannot be decorated"));
+            }
+            for method in parser.extension_declaration()? {
+                if signatures
+                    .insert(
+                        method.name.clone(),
+                        (
+                            method.parameters
+                                - method.optional_parameters.iter().filter(|x| **x).count(),
+                            method.parameters,
+                        ),
+                    )
+                    .is_some()
+                {
+                    return Err(position.error(format!(
+                        "extension method '{}' conflicts with a function",
+                        method.name
+                    )));
+                }
+                functions.push(method);
+            }
+            continue;
+        }
+        if parser.peek().is_word("class") || parser.peek().is_word("record") {
+            let record = parser.peek().is_word("record");
             if let Some((Token::Word(class_name), _)) = parser.tokens.get(parser.cursor + 1)
                 && signatures.contains_key(class_name)
             {
@@ -3136,7 +4265,7 @@ fn parse_tokens(
                     position.error(format!("'{class_name}' is already declared as a function"))
                 );
             }
-            let methods = parser.class_declaration(&decorators)?;
+            let methods = parser.class_declaration(&decorators, record)?;
             for method in methods {
                 if signatures
                     .insert(
@@ -3196,10 +4325,120 @@ fn parse_tokens(
         {
             return Err(position.error(format!("function '{}' is already declared", function.name)));
         }
+        if function
+            .result
+            .and_then(|slot| function.types[slot])
+            .and_then(|ty| match ty {
+                Type::Class(id) => parser.classes.values().find(|class| class.id == id),
+                _ => None,
+            })
+            .is_some_and(|class| class.methods.iter().any(|method| method.name == "call"))
+        {
+            parser.callable_result_classes.insert(function.name.clone());
+        }
         functions.push(function);
     }
     if !signatures.contains_key("main") {
         return Err("1:1: program must declare fun main()".into());
+    }
+    let enum_traits = parser
+        .enums
+        .iter()
+        .map(|(name, definition)| {
+            let Type::Enum(id) = definition.ty else {
+                unreachable!()
+            };
+            (name.clone(), id, definition.traits.clone())
+        })
+        .collect::<Vec<_>>();
+    for (name, id, traits) in enum_traits {
+        let mut defaults = std::collections::BTreeMap::new();
+        for trait_name in &traits {
+            for requirement in &parser.traits[trait_name].methods {
+                if let Some(start) = requirement.default_start
+                    && !parser.extensions.iter().any(|(target, method)| {
+                        *target == Type::Enum(id) && method.name == requirement.name
+                    })
+                    && defaults
+                        .insert(requirement.name.clone(), start)
+                        .is_some_and(|previous| previous != start)
+                {
+                    return Err(format!(
+                        "ambiguous default for '{}'; define an enum extension method",
+                        requirement.name
+                    ));
+                }
+            }
+        }
+        let resume = parser.cursor;
+        for (method_name, start) in defaults {
+            parser.cursor = start;
+            let function = parser.function_owned(Some((name.clone(), id)), &[])?;
+            if signatures
+                .insert(
+                    function.name.clone(),
+                    (function.parameters, function.parameters),
+                )
+                .is_some()
+            {
+                return Err(format!(
+                    "generated enum method '{}' conflicts with a function",
+                    function.name
+                ));
+            }
+            parser.extensions.push((
+                Type::Enum(id),
+                ClassMethod {
+                    listener: false,
+                    name: method_name,
+                    function: function.name.clone(),
+                    public: true,
+                },
+            ));
+            functions.push(function);
+        }
+        parser.cursor = resume;
+        for trait_name in &traits {
+            for requirement in &parser.traits[trait_name].methods {
+                let method = parser
+                    .extensions
+                    .iter()
+                    .find(|(target, method)| {
+                        *target == Type::Enum(id) && method.name == requirement.name
+                    })
+                    .map(|(_, method)| method)
+                    .ok_or_else(|| {
+                        format!(
+                            "enum '{name}' implements '{trait_name}' but is missing method '{}'",
+                            requirement.name
+                        )
+                    })?;
+                if !method.public {
+                    return Err(format!(
+                        "trait method '{}.{}' must be public",
+                        trait_name, requirement.name
+                    ));
+                }
+                let function = functions
+                    .iter()
+                    .find(|function| function.name == method.function)
+                    .expect("registered enum extension function");
+                let parameters = function.types[1..function.parameters]
+                    .iter()
+                    .map(|ty| ty.expect("checked method parameter type"))
+                    .collect::<Vec<_>>();
+                let result = function
+                    .result
+                    .map(|slot| function.types[slot].expect("checked result type"))
+                    .unwrap_or(Type::None);
+                if parameters != requirement.parameters || result != requirement.result {
+                    return Err(format!(
+                        "method '{}.{}' does not match the required signature",
+                        trait_name, requirement.name
+                    ));
+                }
+            }
+        }
     }
     fn validate_statement(
         statement: &Statement,
@@ -3266,6 +4505,12 @@ fn parse_tokens(
                 validate_expr(value, signatures)?;
                 for (pattern, body) in arms {
                     validate_expr(&pattern.value, signatures)?;
+                    for (_, test) in &pattern.payload_tests {
+                        validate_expr(test, signatures)?;
+                    }
+                    for (_, nested) in &pattern.nested_patterns {
+                        validate_expr(nested, signatures)?;
+                    }
                     if let Some(guard) = &pattern.guard {
                         validate_expr(guard, signatures)?;
                     }
@@ -3284,7 +4529,11 @@ fn parse_tokens(
         Ok(())
     }
     for function in &functions {
-        for statement in &function.statements {
+        for statement in function
+            .statements
+            .iter()
+            .chain(function.postconditions.iter().map(|(check, _)| check))
+        {
             validate_statement(statement, &signatures)?;
         }
     }
@@ -3295,6 +4544,10 @@ fn parse_tokens(
         Type::Enum(id) => id,
         _ => unreachable!(),
     });
+    let enum_payloads = enums
+        .iter()
+        .map(|definition| definition.payloads.clone())
+        .collect();
     let enum_variants = enums
         .into_iter()
         .map(|definition| {
@@ -3304,15 +4557,34 @@ fn parse_tokens(
         })
         .collect();
     Ok(Program {
+        extensions: parser.extensions,
         functions,
         classes,
         enum_variants,
+        enum_payloads,
     })
 }
 fn validate_expr(expr: &Expr, signatures: &HashMap<String, (usize, usize)>) -> Result<(), String> {
     match expr {
-        Expr::Spanned(value, _) => validate_expr(value, signatures),
+        Expr::Spanned(value, _) | Expr::Comptime(value) | Expr::NamedArgument(_, value) => {
+            validate_expr(value, signatures)
+        }
         Expr::Call(call) => validate_call(call, signatures),
+        Expr::Block(_, value, _) => validate_expr(value, signatures),
+        Expr::Switch(subject, arms, fallback) => {
+            validate_expr(subject, signatures)?;
+            for (pattern, result) in arms {
+                validate_expr(&pattern.value, signatures)?;
+                if let Some(guard) = &pattern.guard {
+                    validate_expr(guard, signatures)?;
+                }
+                validate_expr(result, signatures)?;
+            }
+            if let Some(fallback) = fallback {
+                validate_expr(fallback, signatures)?;
+            }
+            Ok(())
+        }
         Expr::Binary(_, left, right)
         | Expr::Compare(_, left, right)
         | Expr::Logical(_, left, right) => {
@@ -3325,7 +4597,7 @@ fn validate_expr(expr: &Expr, signatures: &HashMap<String, (usize, usize)>) -> R
         | Expr::Present(expr)
         | Expr::Annotated(expr, _)
         | Expr::Cast(expr, _, _) => validate_expr(expr, signatures),
-        Expr::Construct(_, fields) => {
+        Expr::Construct(_, fields) | Expr::EnumPayload(_, _, fields) => {
             for (_, value) in fields {
                 validate_expr(value, signatures)?;
             }

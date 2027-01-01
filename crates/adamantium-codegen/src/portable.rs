@@ -58,6 +58,7 @@ extern V *ad_object_new(size_t);
 extern V *ad_object_clone(const V*,size_t);
 extern uint32_t ad_list_error(size_t,size_t,size_t);
 extern uint32_t ad_optional_error(size_t);
+extern uint32_t ad_enum_variant_error(uint32_t,uint32_t);
 extern uint32_t ad_parse_arguments(size_t,const char*const*,const Spec*,size_t,V*);
 extern uint32_t ad_package_call(Package*);
 extern void ad_try_begin(void);
@@ -77,6 +78,8 @@ extern void ad_owned_class_init(uint64_t,uint32_t);
 extern void ad_owned_contain(const V*,uint32_t);
 extern void ad_owned_class_hook(uint32_t,void (*)(const V*));
 extern void ad_owned_layout(uint32_t,const uint32_t*,size_t);
+extern void ad_owned_enum_layout(uint32_t,uint32_t,const uint32_t*,size_t);
+extern void ad_owned_enum_init(uint64_t,uint32_t,uint32_t);
 extern void ad_owned_return_typed(size_t,const V*,uint32_t);
 extern void ad_owned_finish(size_t,const V*,uint32_t);
 extern void ad_owned_return(size_t,const V*);
@@ -240,7 +243,7 @@ pub fn emit_with_scopes(
     text.push_str(&functions);
     // Specs are initialized at entry, where pointer-to-integer conversions are
     // valid C expressions rather than implementation-specific static constants.
-    let main_enter = if ownership {
+    let mut main_enter = if ownership {
         let mut enter = String::from("size_t owner=ad_owned_enter();");
         for (id, class) in program.classes.iter().enumerate() {
             if class.remove_hook.is_some() {
@@ -264,6 +267,25 @@ pub fn emit_with_scopes(
     } else {
         String::new()
     };
+    for (id, variants) in program.enum_layouts.iter().enumerate() {
+        if !variants.iter().any(|fields| !fields.is_empty()) {
+            continue;
+        }
+        for (variant, fields) in variants.iter().enumerate() {
+            let ids = fields
+                .iter()
+                .map(|ty| ty.id().to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            write!(
+                main_enter,
+                "ad_owned_enum_layout({id},{variant},(const uint32_t[]){{{}}},{});",
+                if ids.is_empty() { "0" } else { &ids },
+                fields.len()
+            )
+            .unwrap();
+        }
+    }
     let main_leave = if ownership {
         "ad_owned_leave(owner);"
     } else {
@@ -553,9 +575,12 @@ impl Generator<'_> {
         self.cloning_rvalue = matches!(
             value.kind,
             Kind::Construct(..)
+                | Kind::EnumConstruct(..)
                 | Kind::List(..)
                 | Kind::String(..)
                 | Kind::Binary(..)
+                | Kind::Block(..)
+                | Kind::Switch(..)
                 | Kind::MethodCall(..)
         ) || matches!(&value.kind, Kind::Call(name, _) if !name.starts_with('$') || name == "$async.await" || name == "$async.receive");
         let result = self.clone_value(source, value.ty);
@@ -590,6 +615,39 @@ impl Generator<'_> {
                     0,
                 )
             }
+            Type::Enum(id)
+                if self
+                    .program
+                    .enum_layouts
+                    .get(id as usize)
+                    .is_some_and(|variants| variants.iter().any(|fields| !fields.is_empty())) =>
+            {
+                let count = self.program.enum_layouts[id as usize]
+                    .iter()
+                    .enumerate()
+                    .map(|(variant, fields)| {
+                        format!("s[{source}].hi=={variant}?{}:", fields.len().max(1))
+                    })
+                    .collect::<String>()
+                    + "1";
+                let allocation = if self.ownership {
+                    format!(
+                        "ad_owned_clone(fields(s[{source}]),{count},{})",
+                        u8::from(self.cloning_rvalue)
+                    )
+                } else {
+                    format!("ad_object_clone(fields(s[{source}]),{count})")
+                };
+                let copy = self.save(format!(
+                    "(V){{(uint64_t)(uintptr_t){allocation},s[{source}].hi}}"
+                ));
+                if self.ownership {
+                    self.line(format!(
+                        "ad_owned_enum_init(s[{copy}].lo,{id},(uint32_t)s[{copy}].hi);"
+                    ));
+                }
+                copy
+            }
             Type::Class(id) => {
                 let count = self.program.class_sizes[id as usize];
                 if self.ownership {
@@ -609,7 +667,7 @@ impl Generator<'_> {
             Type::List(inner) => {
                 let copy=self.save(format!("(V){{(uint64_t)(uintptr_t)ad_object_clone(fields(s[{source}]),s[{source}].hi),s[{source}].hi}}"));
                 let inner = Type::from_id(inner).expect("checked list type");
-                if matches!(inner, Type::Class(_) | Type::List(_)) {
+                if matches!(inner, Type::Class(_) | Type::Enum(_) | Type::List(_)) {
                     let n = self.symbol();
                     self.line(format!("for(size_t i{n}=0;i{n}<s[{copy}].hi;++i{n}) {{"));
                     let element = self.save(format!("fields(s[{copy}])[i{n}]"));
@@ -636,6 +694,74 @@ impl Generator<'_> {
                 self.evaluate(19, expr.ty, expr.ty, &[raw], 0)
             }
             Kind::Variable(s) => self.save(format!("s[{s}]")),
+            Kind::Block(statements, value, locals) => {
+                let owner = self.owned_enter();
+                let context = Function {
+                    name: String::new(),
+                    parameters: 0,
+                    result: None,
+                    types: self.types.clone(),
+                    instructions: Vec::new(),
+                    parameter_names: Vec::new(),
+                };
+                self.statements(statements, &context)?;
+                let value_slot = self.expression(value)?;
+                let moved = match value.kind {
+                    Kind::Variable(slot) if locals.contains(&slot) => Some(slot),
+                    _ => None,
+                };
+                let value_slot = if moved.is_some() {
+                    value_slot
+                } else {
+                    self.clone_expression(value_slot, value)
+                };
+                let result = self.save(format!("s[{value_slot}]"));
+                if let Some(slot) = moved {
+                    self.line(format!("s[{slot}]=(V){{0}};"));
+                }
+                if let Some(owner) = &owner {
+                    self.line(format!(
+                        "ad_owned_return_typed({owner},&s[{result}],{});",
+                        value.ty.id()
+                    ));
+                }
+                self.owned_leave(owner.as_deref());
+                result
+            }
+            Kind::Switch(subject, slot, arms, fallback) => {
+                let value = self.expression(subject)?;
+                self.line(format!("s[{slot}]=s[{value}];"));
+                let result = self.save("(V){0}");
+                let done = self.label();
+                let context = Function {
+                    name: String::new(),
+                    parameters: 0,
+                    result: None,
+                    types: self.types.clone(),
+                    instructions: Vec::new(),
+                    parameter_names: Vec::new(),
+                };
+                for (condition, bindings, guard, branch_expr) in arms {
+                    let next = self.label();
+                    let condition = self.expression(condition)?;
+                    self.line(format!("if(!s[{condition}].lo) goto {next};"));
+                    self.statements(bindings, &context)?;
+                    if let Some(guard) = guard {
+                        let guard = self.expression(guard)?;
+                        self.line(format!("if(!s[{guard}].lo) goto {next};"));
+                    }
+                    let branch = self.expression(branch_expr)?;
+                    let branch = self.clone_expression(branch, branch_expr);
+                    self.line(format!("s[{result}]=s[{branch}]; goto {done}; {next}:;"));
+                }
+                if let Some(fallback_expr) = fallback {
+                    let fallback = self.expression(fallback_expr)?;
+                    let fallback = self.clone_expression(fallback, fallback_expr);
+                    self.line(format!("s[{result}]=s[{fallback}];"));
+                }
+                self.line(format!("{done}:;"));
+                result
+            }
             Kind::Test(test, value) => {
                 let slot = self.expression(value)?;
                 let condition = value_test(*test, value.ty, format!("s[{slot}]"));
@@ -661,6 +787,15 @@ impl Generator<'_> {
             Kind::Field(object, i) => {
                 let s = self.expression(object)?;
                 self.save(format!("fields(s[{s}])[{i}]"))
+            }
+            Kind::EnumField(object, variant, field) => {
+                let slot = self.expression(object)?;
+                self.line(format!("if(s[{slot}].hi!={variant}) {{ ad_enum_variant_error({variant},(uint32_t)s[{slot}].hi); goto {}; }}", self.error()));
+                self.save(format!("fields(s[{slot}])[{field}]"))
+            }
+            Kind::EnumTag(object) => {
+                let slot = self.expression(object)?;
+                self.save(format!("(V){{s[{slot}].hi,0}}"))
             }
             Kind::Construct(id, values, constructor) => {
                 let mut slots = Vec::new();
@@ -689,6 +824,26 @@ impl Generator<'_> {
                 }
                 if self.ownership && self.program.classes[*id as usize].remove_hook.is_none() {
                     self.line(format!("ad_owned_class_init(s[{object}].lo,{id});"));
+                }
+                object
+            }
+            Kind::EnumConstruct(id, variant, values) => {
+                let mut slots = Vec::new();
+                for value in values {
+                    let slot = self.expression(value)?;
+                    slots.push(self.clone_expression(slot, value));
+                }
+                let object = self.save(format!(
+                    "(V){{(uint64_t)(uintptr_t)ad_object_new({}),{variant}}}",
+                    values.len().max(1)
+                ));
+                for (index, slot) in slots.iter().enumerate() {
+                    self.line(format!("fields(s[{object}])[{index}]=s[{slot}];"));
+                }
+                if self.ownership {
+                    self.line(format!(
+                        "ad_owned_enum_init(s[{object}].lo,{id},{variant});"
+                    ));
                 }
                 object
             }
@@ -766,6 +921,7 @@ impl Generator<'_> {
                         ArithmeticOperator::Multiply => 2,
                         ArithmeticOperator::Divide => 3,
                         ArithmeticOperator::Remainder => 13,
+                        ArithmeticOperator::Power => 23,
                     },
                     expr.ty,
                     expr.ty,

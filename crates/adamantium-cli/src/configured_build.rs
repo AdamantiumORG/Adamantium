@@ -5,22 +5,26 @@ use sha2::{Digest, Sha256};
 use std::time::Instant;
 
 pub fn run(root: &Path, overrides: Overrides) -> Result<(), String> {
-    let config = Config::load(root, &overrides)?;
-    if overrides.print {
-        print!("{}", config.render()?);
-    }
-    if overrides.explain {
-        println!("{}", config.explain());
+    let configs = Config::load_targets(root, &overrides)?;
+    for config in &configs {
+        if overrides.print {
+            print!("{}", config.render()?);
+        }
+        if overrides.explain {
+            println!("{}", config.explain());
+        }
     }
     if overrides.print || overrides.explain {
         return Ok(());
     }
-    let artifact = build(root, &config)?;
-    println!("Built {}", artifact.display());
+    for artifact in build(root, &configs)? {
+        println!("Built {}", artifact.display());
+    }
     Ok(())
 }
 
-pub fn build(root: &Path, config: &Config) -> Result<PathBuf, String> {
+fn build(root: &Path, configs: &[Config]) -> Result<Vec<PathBuf>, String> {
+    let config = &configs[0];
     let root = root
         .canonicalize()
         .map_err(|e| format!("{}: {e}", root.display()))?;
@@ -42,10 +46,19 @@ pub fn build(root: &Path, config: &Config) -> Result<PathBuf, String> {
         );
     }
     let started = Instant::now();
+    let (root, name, program) = analyze_configured(root, Some(config))?;
     let result = if config.target_explicit {
-        native_target::build(root, config)
+        let program = optimizer::optimize_with_inlining(
+            program,
+            "main",
+            config.level(),
+            config.flag("inlining"),
+        )?;
+        configs
+            .iter()
+            .map(|target| native_target::build(&root, &name, &program, target))
+            .collect()
     } else {
-        let (root, name, program) = analyze_configured(root, Some(config))?;
         emit_configured(
             &root,
             &name,
@@ -56,6 +69,7 @@ pub fn build(root: &Path, config: &Config) -> Result<PathBuf, String> {
             Some(config),
             config,
         )
+        .map(|artifact| vec![artifact])
     };
     if config.flag("timings") {
         eprintln!("build time: {:.3}s", started.elapsed().as_secs_f64());

@@ -22,6 +22,19 @@ fn scans_long_utf8_string_chunks_around_escapes() {
 }
 
 #[test]
+fn scans_power_operators_and_underscored_type_suffixes() {
+    let source = "1_000_u64**2^3 10_f32";
+    let tokens = lex(source).unwrap();
+    let kinds = tokens.iter().map(|token| &token.kind).collect::<Vec<_>>();
+    assert_eq!(kinds[0], &TokenKind::IntLiteral);
+    assert_eq!(token_text(source, &tokens[0]), "1_000_u64");
+    assert_eq!(kinds[1], &TokenKind::StarStar);
+    assert_eq!(kinds[2], &TokenKind::IntLiteral);
+    assert_eq!(kinds[3], &TokenKind::Caret);
+    assert_eq!(token_text(source, &tokens[5]), "10_f32");
+}
+
+#[test]
 fn classifies_all_keywords_in_one_contract() {
     let cases = [
         ("true", TokenKind::BoolLiteral(true)),
@@ -32,6 +45,7 @@ fn classifies_all_keywords_in_one_contract() {
         ("ch", TokenKind::Keyword(Keyword::Changeable)),
         ("changeable", TokenKind::Keyword(Keyword::Changeable)),
         ("class", TokenKind::Keyword(Keyword::Class)),
+        ("record", TokenKind::Keyword(Keyword::Record)),
         ("continue", TokenKind::Keyword(Keyword::Continue)),
         ("define", TokenKind::Keyword(Keyword::Define)),
         ("else", TokenKind::Keyword(Keyword::Else)),

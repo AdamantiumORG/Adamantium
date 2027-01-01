@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn numeric_literal_keeps_legacy_dot_cast_tokens() {
+    let tokens = lexer::lex("42.as(u64)").unwrap();
+    assert!(matches!(tokens[0].0, tokens::Token::Number(ref value) if value == "42"));
+    assert_eq!(tokens[1].0, tokens::Token::Symbol('.'));
+    assert!(tokens[2].0.is_word("as"));
+    assert_eq!(tokens[3].0, tokens::Token::Symbol('('));
+    let result = parse("fun main() { let number=42.as(u64); }");
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
 fn professional_mode_requires_explicit_concrete_types() {
     assert!(validate_professional("fun main() { var value=10:i32; }").is_ok());
     assert!(validate_professional("fun main() { var ch value=10:i32; }").is_ok());
@@ -1251,7 +1262,7 @@ fn without_expression_locations(mut program: Program) -> Program {
                     expression(argument);
                 }
             }
-            Expr::Construct(_, fields) => {
+            Expr::Construct(_, fields) | Expr::EnumPayload(_, _, fields) => {
                 for (_, value) in fields {
                     expression(value);
                 }
@@ -1319,6 +1330,12 @@ fn without_expression_locations(mut program: Program) -> Program {
                     expression(value);
                     for (value, body) in arms {
                         expression(&mut value.value);
+                        for (_, nested) in &mut value.nested_patterns {
+                            expression(nested);
+                        }
+                        for (_, test) in &mut value.payload_tests {
+                            expression(test);
+                        }
                         if let Some(guard) = &mut value.guard {
                             expression(guard);
                         }
@@ -1359,4 +1376,43 @@ fn match_guards_have_distinct_pattern_and_condition_nodes() {
         panic!("expected match");
     };
     assert!(arms[0].0.guard.is_some());
+}
+
+#[test]
+fn trait_defaults_specialize_for_receiver_and_require_conflicts_to_be_resolved() {
+    let traits = "trait A { fun value() r:int { r=1; } } trait B { fun value() r:int { r=2; } }";
+    let inherited = parse(&format!(
+        "{traits} class C() implements A {{}} fun main() {{}}"
+    ))
+    .unwrap();
+    assert!(inherited.functions.iter().any(|f| f.name == "C__value"));
+    let conflict = parse(&format!(
+        "{traits} class C() implements A,B {{}} fun main() {{}}"
+    ))
+    .unwrap_err();
+    assert!(conflict.contains("ambiguous default"), "{conflict}");
+    parse(&format!(
+        "{traits} class C() implements A,B {{ pub fun value() r:int {{ r=3; }} }} fun main() {{}}"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn parses_record_fields_and_rejects_invalid_destructuring() {
+    parse("record Point(x:int,y:int) {} fun main() { let Point(x=left,y=right)=Point(x=1,y=2); print.newline(left+right); }").unwrap();
+    for (source, expected) in [
+        (
+            "record Point(x:int) {} fun main() { let Point(z=value)=Point(x=1); }",
+            "has no field",
+        ),
+        (
+            "record Point(x:int) {} fun main() { let Point(x=a,x=b)=Point(x=1); }",
+            "bound twice",
+        ),
+        ("record Point(x:int) {} fun main() { let p=Point(); }", ""),
+    ] {
+        if !expected.is_empty() {
+            assert!(parse(source).unwrap_err().contains(expected));
+        }
+    }
 }

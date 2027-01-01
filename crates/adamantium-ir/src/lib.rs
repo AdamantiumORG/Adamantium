@@ -31,6 +31,10 @@ pub struct Program {
 pub mod typed {
     use super::HashMap;
 
+    fn empty_enum_layouts<T>() -> Vec<Vec<Vec<T>>> {
+        Vec::new()
+    }
+
     #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
     pub enum ValueTest {
         Truthy,
@@ -44,6 +48,7 @@ pub mod typed {
         Multiply,
         Divide,
         Remainder,
+        Power,
     }
 
     #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,6 +72,13 @@ pub mod typed {
         pub ty: T,
         pub kind: ExpressionKind<T, V>,
     }
+
+    pub type SwitchArm<T, V> = (
+        Expression<T, V>,
+        Vec<Statement<T, V>>,
+        Option<Expression<T, V>>,
+        Expression<T, V>,
+    );
 
     #[derive(serde::Serialize, serde::Deserialize, Clone)]
     pub enum ExpressionKind<T, V> {
@@ -102,11 +114,21 @@ pub mod typed {
             usize,
         ),
         Construct(u32, Vec<Expression<T, V>>, Option<String>),
+        EnumConstruct(u32, u32, Vec<Expression<T, V>>),
         List(Vec<Expression<T, V>>),
         ListLength(Box<Expression<T, V>>, u32, usize),
         Index(Box<Expression<T, V>>, Box<Expression<T, V>>, usize),
         Field(Box<Expression<T, V>>, usize),
+        EnumField(Box<Expression<T, V>>, u32, usize),
+        EnumTag(Box<Expression<T, V>>),
         MethodCall(String, Box<Expression<T, V>>, Vec<Expression<T, V>>),
+        Block(Vec<Statement<T, V>>, Box<Expression<T, V>>, Vec<usize>),
+        Switch(
+            Box<Expression<T, V>>,
+            usize,
+            Vec<SwitchArm<T, V>>,
+            Option<Box<Expression<T, V>>>,
+        ),
         Try(Vec<Statement<T, V>>),
         Address(usize),
         Dereference(Box<Expression<T, V>>),
@@ -174,6 +196,8 @@ pub mod typed {
         pub functions: Vec<Function<T, V>>,
         pub class_sizes: Vec<usize>,
         pub classes: Vec<Class<T>>,
+        #[serde(default = "empty_enum_layouts")]
+        pub enum_layouts: Vec<Vec<Vec<T>>>,
         pub package_functions: HashMap<String, PackageFunction<T>>,
     }
 

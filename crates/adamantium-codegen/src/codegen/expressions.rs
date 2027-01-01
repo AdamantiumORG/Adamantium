@@ -20,6 +20,83 @@ impl Generator {
                 self.next_slot = mark;
             }
             Kind::Variable(slot) => self.load(*slot),
+            Kind::Block(statements, value, locals) => {
+                let mark = self.next_slot;
+                let owner = self.owned_enter();
+                let context = Function {
+                    name: self.current_function_name.clone(),
+                    parameters: 0,
+                    result: None,
+                    types: self.current_function_types.clone(),
+                    instructions: Vec::new(),
+                    parameter_names: Vec::new(),
+                };
+                self.instructions(statements, &context);
+                self.expression(value);
+                let moved = match value.kind {
+                    Kind::Variable(slot) if locals.contains(&slot) => Some(slot),
+                    _ => None,
+                };
+                if moved.is_none() {
+                    self.clone_expression(value);
+                }
+                let result = self.save();
+                if let Some(slot) = moved {
+                    self.emit(format!(
+                        "    mov qword {}, 0\n    mov qword {}, 0",
+                        memory(slot, 0),
+                        memory(slot, 8)
+                    ));
+                }
+                if let Some(owner) = owner {
+                    self.load(owner);
+                    self.emit(format!(
+                        "    mov rcx, rax\n    lea rdx, {}\n    mov r8d, {}\n    call ad_owned_return_typed",
+                        memory(result, 0),
+                        value.ty.id()
+                    ));
+                }
+                self.owned_leave(owner);
+                self.load(result);
+                self.next_slot = mark;
+            }
+            Kind::Switch(subject, slot, arms, fallback) => {
+                let mark = self.next_slot;
+                self.expression(subject);
+                self.store(*slot);
+                let result = self.reserve(1);
+                let done = self.label("switch_done");
+                let context = Function {
+                    name: self.current_function_name.clone(),
+                    parameters: 0,
+                    result: None,
+                    types: self.current_function_types.clone(),
+                    instructions: Vec::new(),
+                    parameter_names: Vec::new(),
+                };
+                for (condition, bindings, guard, branch) in arms {
+                    let next = self.label("switch_next");
+                    self.expression(condition);
+                    self.emit(format!("    test rax, rax\n    jz {next}"));
+                    self.instructions(bindings, &context);
+                    if let Some(guard) = guard {
+                        self.expression(guard);
+                        self.emit(format!("    test rax, rax\n    jz {next}"));
+                    }
+                    self.expression(branch);
+                    self.clone_expression(branch);
+                    self.store(result);
+                    self.emit(format!("    jmp {done}\n{next}:"));
+                }
+                if let Some(fallback) = fallback {
+                    self.expression(fallback);
+                    self.clone_expression(fallback);
+                    self.store(result);
+                }
+                self.emit(format!("{done}:"));
+                self.load(result);
+                self.next_slot = mark;
+            }
             Kind::Test(test, value) => self.value_test(*test, value),
             Kind::Call(name, arguments) => self.call(name, arguments),
             Kind::Collection(op, key, value, arguments, line) => {
@@ -91,6 +168,7 @@ impl Generator {
             Kind::Construct(id, fields, constructor) => {
                 self.construct_class(*id, fields, constructor)
             }
+            Kind::EnumConstruct(id, variant, fields) => self.construct_enum(*id, *variant, fields),
             Kind::List(values) => {
                 let mark = self.next_slot;
                 let mut elements = Vec::new();
@@ -167,6 +245,16 @@ impl Generator {
                 self.next_slot = mark;
             }
             Kind::Field(object, index) => self.class_field(object, *index),
+            Kind::EnumField(object, variant, field) => {
+                self.expression(object);
+                let valid = self.label("enum_field_valid");
+                let error = self.error_target().to_owned();
+                self.emit(format!("    cmp rdx, {variant}\n    je {valid}\n    mov ecx, {variant}\n    call ad_enum_variant_error\n    jmp {error}\n{valid}:\n    mov r11, rax\n    mov rax, [r11 + {}]\n    mov rdx, [r11 + {}]", field * 16, field * 16 + 8));
+            }
+            Kind::EnumTag(object) => {
+                self.expression(object);
+                self.emit("    mov rax, rdx\n    xor edx, edx");
+            }
             Kind::MethodCall(name, object, arguments) => self.class_method(name, object, arguments),
             Kind::Negate(value) | Kind::Convert(value) => self.unary_operation(expr, value),
             Kind::Unwrap(value, line) => {

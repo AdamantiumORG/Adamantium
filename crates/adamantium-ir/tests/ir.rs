@@ -39,6 +39,7 @@ fn represents_a_typed_program_without_backend_details() {
             parameter_names: Vec::new(),
         }],
         class_sizes: Vec::new(),
+        enum_layouts: Vec::new(),
         classes: Vec::new(),
         package_functions: HashMap::new(),
     };

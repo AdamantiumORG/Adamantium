@@ -230,6 +230,17 @@ pub extern "C" fn ad_optional_error(line: usize) -> u32 {
     2
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn ad_enum_variant_error(expected: u32, actual: u32) -> u32 {
+    report_error(RuntimeError {
+        kind: RuntimeErrorKind::Recoverable,
+        code: "R004",
+        message: format!("enum payload requires variant {expected}, found {actual}"),
+        line: None,
+    });
+    4
+}
+
 #[repr(C)]
 pub struct ArgumentSpec {
     pub name: *const u8,
@@ -685,6 +696,22 @@ pub unsafe extern "C" fn ad_owned_class_init(pointer: u64, id: u32) {
 }
 
 /// # Safety
+/// Pointer identifies a fully initialized enum payload with a registered layout.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_enum_init(pointer: u64, id: u32, variant: u32) {
+    unsafe {
+        let value = Value {
+            lo: pointer,
+            hi: u64::from(variant),
+        };
+        types::contain_owned_value(value, Type::Enum(id));
+        let scope = types::owned_object_scope(pointer);
+        let graph = types::transfer_owned_typed_value(value, Type::Enum(id), scope);
+        types::order_owned_field(pointer, &graph);
+    }
+}
+
+/// # Safety
 /// value is a live initialized container of the declared type.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ad_owned_contain(value: *const Value, ty: u32) {
@@ -854,6 +881,26 @@ pub unsafe extern "C" fn ad_owned_layout(id: u32, fields: *const u32, count: usi
         })
         .collect();
     types::describe_owned_class(id, fields);
+}
+
+/// Register one variant's payload layout before entering user code.
+///
+/// # Safety
+/// fields points to count readable type IDs and variants are registered in order.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ad_owned_enum_layout(
+    id: u32,
+    variant: u32,
+    fields: *const u32,
+    count: usize,
+) {
+    let fields = (0..count)
+        .map(|index| {
+            Type::from_id(unsafe { fields.add(index).read_unaligned() })
+                .expect("checked enum field type")
+        })
+        .collect();
+    types::describe_owned_enum_variant(id, variant, fields);
 }
 
 /// Typed branch/catch transfer, preserving only actual heap edges.

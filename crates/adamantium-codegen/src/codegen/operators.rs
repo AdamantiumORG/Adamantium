@@ -96,6 +96,7 @@ impl Generator {
             Operator::Multiply => 2,
             Operator::Divide => 3,
             Operator::Remainder => 13,
+            Operator::Power => 23,
         };
         self.evaluate(operation, result_type, result_type, &[left, right]);
         self.next_slot = mark;
@@ -175,6 +176,7 @@ mod tests {
                 )],
             }],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: Default::default(),
         };
@@ -222,6 +224,7 @@ mod tests {
                 )],
             }],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: Default::default(),
         };

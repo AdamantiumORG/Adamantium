@@ -76,6 +76,8 @@ pub fn visit_expression(e: &Expression, visitor: &mut impl Visitor) {
         | Kind::Unwrap(a, _)
         | Kind::ListLength(a, _, _)
         | Kind::Field(a, _)
+        | Kind::EnumField(a, _, _)
+        | Kind::EnumTag(a)
         | Kind::Dereference(a) => visit_expression(a, visitor),
         Kind::Binary(_, a, b)
         | Kind::Compare(_, a, b)
@@ -86,6 +88,7 @@ pub fn visit_expression(e: &Expression, visitor: &mut impl Visitor) {
         }
         Kind::Call(_, args)
         | Kind::Construct(_, args, _)
+        | Kind::EnumConstruct(_, _, args)
         | Kind::Collection(_, _, _, args, _)
         | Kind::List(args) => {
             for arg in args {
@@ -99,6 +102,24 @@ pub fn visit_expression(e: &Expression, visitor: &mut impl Visitor) {
             }
         }
         Kind::Try(body) => visit_block(body, visitor),
+        Kind::Block(body, result, _) => {
+            visit_block(body, visitor);
+            visit_expression(result, visitor);
+        }
+        Kind::Switch(subject, _, arms, fallback) => {
+            visit_expression(subject, visitor);
+            for (condition, bindings, guard, result) in arms {
+                visit_expression(condition, visitor);
+                visit_block(bindings, visitor);
+                if let Some(guard) = guard {
+                    visit_expression(guard, visitor);
+                }
+                visit_expression(result, visitor);
+            }
+            if let Some(fallback) = fallback {
+                visit_expression(fallback, visitor);
+            }
+        }
         Kind::Constant(_) | Kind::Variable(_) | Kind::Address(_) | Kind::String(_) => {}
     }
     visitor.leave_expression(e);

@@ -156,19 +156,20 @@ impl Checker<'_> {
     }
 
     pub(super) fn ensure_transferable(&self, ty: Type) -> Result<(), String> {
-        transferable(self.classes, ty, &mut Vec::new())
+        transferable(self.classes, self.enum_payloads, ty, &mut Vec::new())
     }
 }
 
 fn transferable(
     classes: &[syntax::ClassDefinition],
+    enum_payloads: &[Vec<Vec<syntax::ClassField>>],
     ty: Type,
-    path: &mut Vec<u32>,
+    path: &mut Vec<Type>,
 ) -> Result<(), String> {
     match ty {
         Type::Offset(_) => Err("EASYNC001: an offset cannot cross an async boundary; pass an owned value or use a channel".into()),
         Type::Optional(inner) | Type::List(inner) => {
-            transferable(classes, Type::from_id(inner).ok_or("invalid transferable type")?, path)
+            transferable(classes, enum_payloads, Type::from_id(inner).ok_or("invalid transferable type")?, path)
         }
         Type::Class(id) => {
             let class = &classes[id as usize];
@@ -178,12 +179,25 @@ fn transferable(
             ).is_some() {
                 return Err("EASYNC002: hash collections cannot enter isolated workers yet; send a List of owned values instead".into());
             }
-            if path.contains(&id) {
+            if path.contains(&ty) {
                 return Err("EASYNC001: recursive class graphs are unsupported in workers; send an immutable value or an actor handle".into());
             }
-            path.push(id);
+            path.push(ty);
             for field in &class.fields {
-                transferable(classes, field.ty, path)?;
+                transferable(classes, enum_payloads, field.ty, path)?;
+            }
+            path.pop();
+            Ok(())
+        }
+        Type::Enum(id) => {
+            if path.contains(&ty) {
+                return Err("EASYNC001: recursive enum payloads are unsupported in workers".into());
+            }
+            path.push(ty);
+            for fields in &enum_payloads[id as usize] {
+                for field in fields {
+                    transferable(classes, enum_payloads, field.ty, path)?;
+                }
             }
             path.pop();
             Ok(())
@@ -256,7 +270,9 @@ pub(super) fn validate_workers(
         }
         let parsed = &source.functions[index];
         for (index, ty) in function.types.iter().enumerate() {
-            if let Err(error) = transferable(&source.classes, *ty, &mut Vec::new()) {
+            if let Err(error) =
+                transferable(&source.classes, &source.enum_payloads, *ty, &mut Vec::new())
+            {
                 let position = parsed
                     .bindings
                     .get(index)

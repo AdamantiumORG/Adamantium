@@ -15,6 +15,8 @@ fun main() {
 ```
 
 Fields and methods are private unless marked `pub`. Lifecycle hooks include `__new__`, `__change__`, and `__remove__`.
+Class fields can hold immutable records by value. Mutable class fields still
+require the supported reference form with `&`.
 
 ## Copying nested class values
 
@@ -34,3 +36,5 @@ are initialized. Class decorators apply to declared methods and hooks; they do
 not synthesize a missing hook. `__change__` and `__remove__` remain independent
 optional hooks. Generic classes and classes implementing traits follow the same
 construction rules.
+
+An `extension ClassName { ... }` declaration adds methods to a class declared earlier in the module. Extension methods have the same `self` receiver and call semantics as class methods. Duplicate names on the same receiver are ambiguous. Extensions cannot define lifecycle methods.

@@ -128,6 +128,12 @@ fn escapes(body: &[Statement], excluded: &mut HashSet<usize>) {
                 excluded.extend(diagnostics::expression_slots(value));
                 for (pattern, body) in branches {
                     excluded.extend(diagnostics::expression_slots(&pattern.value));
+                    for (_, test) in &pattern.payload_tests {
+                        excluded.extend(diagnostics::expression_slots(test));
+                    }
+                    for (_, nested) in &pattern.nested_patterns {
+                        excluded.extend(diagnostics::expression_slots(nested));
+                    }
                     if let Some(guard) = &pattern.guard {
                         excluded.extend(diagnostics::expression_slots(guard));
                     }

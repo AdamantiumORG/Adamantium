@@ -42,6 +42,7 @@ pub(super) struct Generator {
     pub(super) next_slot: usize,
     pub(super) max_slot: usize,
     pub(super) class_sizes: Vec<usize>,
+    pub(super) enum_layouts: Vec<Vec<Vec<Type>>>,
     pub(super) classes: Vec<ClassInfo>,
     pub(super) next_label: usize,
     pub(super) loop_stack: Vec<(String, String)>,

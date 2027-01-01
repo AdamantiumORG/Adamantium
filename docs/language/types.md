@@ -7,9 +7,20 @@ var count = 10:int;
 var small = 10:i16;
 var ratio = 1.5:f64;
 var text = "hello":string;
+var count64: u64 = 10;
+var another64 = 10_u64;
 ```
 
-Defaults are `i32` for integer literals and `f64` for decimal literals. Explicit conversions use `value.as(Type)` and are checked by the compiler.
+Defaults are `i32` for integer literals and `f64` for decimal literals. A
+numeric literal can use `:Type` or `_Type`, including aliases, when the type
+accepts that numeric value. Variable declarations can instead put the type
+after the name. Explicit conversions use `value.as(Type)` or `value as Type`;
+both forms perform the same compile-time and runtime checks.
+
+Integer exponentiation uses `**` or `^`. The operators have the same meaning,
+bind more tightly than multiplication, and associate from the right:
+`2**3^2` is `512`. Negative exponents and results outside the target integer
+type report an error.
 
 Integer types use byte-addressable widths: `i8`, `i16`, `i32`, `i64`, `u8`,
 `u16`, `u32`, and `u64`. The earlier experimental `u4` spelling was removed.

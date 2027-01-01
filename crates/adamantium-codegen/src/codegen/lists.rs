@@ -19,7 +19,7 @@ impl Generator {
         self.emit(format!("    mov rdx, {}", memory(source, 8)));
         let copy = self.save();
 
-        if matches!(element_ty, Type::Class(_) | Type::List(_)) {
+        if matches!(element_ty, Type::Class(_) | Type::Enum(_) | Type::List(_)) {
             self.emit("    xor eax, eax\n    xor edx, edx");
             let index = self.save();
             let condition = self.label("list_clone_condition");

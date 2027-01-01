@@ -202,6 +202,7 @@ enum Owned {
     Scalar(Type, Value),
     List(Arc<WorkerList>),
     Object(u32, Arc<WorkerObject>),
+    Enum(u32, u32, Arc<Vec<Owned>>),
     Optional(Type, Option<Arc<Owned>>),
     Handle(Arc<Handle>),
 }
@@ -243,6 +244,14 @@ impl Owned {
                 }
             }
             (Self::Object(_, a), Self::Object(_, b)) => Arc::ptr_eq(a, b),
+            (Self::Enum(a_id, a_tag, a), Self::Enum(b_id, b_tag, b)) => {
+                a_id == b_id
+                    && a_tag == b_tag
+                    && a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .try_fold(true, |equal, (a, b)| Ok::<_, String>(equal && a.equal(b)?))?
+            }
             (Self::Handle(a), Self::Handle(b)) => Arc::ptr_eq(a, b),
             _ => false,
         })
@@ -322,6 +331,21 @@ impl Owned {
             Self::Optional(_, None) => "None".into(),
             Self::Optional(_, Some(v)) => v.text()?,
             Self::Object(..) => "<object>".into(),
+            Self::Enum(id, variant, fields) => {
+                let mut text = format!("enum#{id}.{variant}");
+                if !fields.is_empty() {
+                    text.push('(');
+                    text.push_str(
+                        &fields
+                            .iter()
+                            .map(Self::text)
+                            .collect::<Result<Vec<_>, _>>()?
+                            .join(", "),
+                    );
+                    text.push(')');
+                }
+                text
+            }
             Self::Handle(_) => "<async handle>".into(),
             Self::List(v) if v.1 == Some(Type::Char) => {
                 let values = v.lock().unwrap();
@@ -352,6 +376,11 @@ impl Owned {
             Self::Object(id, fields) => {
                 Self::Object(*id, Arc::new(fields.copy(fields.lock().unwrap().clone())))
             }
+            Self::Enum(id, variant, fields) => Self::Enum(
+                *id,
+                *variant,
+                Arc::new(fields.iter().map(Self::assigned).collect()),
+            ),
             Self::List(fields) => Self::List(Arc::new(WorkerList::new(
                 fields.lock().unwrap().iter().map(Self::assigned).collect(),
             ))),
@@ -371,6 +400,11 @@ impl Owned {
                 }
             }
             Self::Optional(_, Some(value)) => value.mark_contained(),
+            Self::Enum(_, _, values) => {
+                for value in values.iter() {
+                    value.mark_contained();
+                }
+            }
             _ => {}
         }
     }
@@ -396,6 +430,13 @@ impl Owned {
                     value.bind_cleanup(errors);
                 }
             }
+            Self::Enum(_, _, values) => {
+                if let Some(values) = Arc::get_mut(values) {
+                    for value in values {
+                        value.bind_cleanup(errors);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -413,6 +454,11 @@ impl Owned {
                 }
                 Owned::List(values) if Arc::strong_count(values) == 1 => {
                     for value in values.lock().unwrap().iter() {
+                        donate(value);
+                    }
+                }
+                Owned::Enum(_, _, values) if Arc::strong_count(values) == 1 => {
+                    for value in values.iter() {
                         donate(value);
                     }
                 }
@@ -454,6 +500,16 @@ impl Owned {
                     path.remove(&pointer);
                     Owned::List(Arc::new(WorkerList::typed(values, fields.1)))
                 }
+                Owned::Enum(id, variant, fields) => Owned::Enum(
+                    *id,
+                    *variant,
+                    Arc::new(
+                        fields
+                            .iter()
+                            .map(|field| copy(field, path, depth + 1))
+                            .collect::<Result<_, _>>()?,
+                    ),
+                ),
                 Owned::Optional(ty, v) => Owned::Optional(
                     *ty,
                     v.as_ref()

@@ -786,3 +786,265 @@ fn default_ownership_rejects_unsupported_programs_in_build_check_and_run() {
         assert!(String::from_utf8_lossy(&overridden.stderr).contains("ownership mode"));
     }
 }
+
+#[test]
+fn contracts_check_generic_functions_on_each_normal_return() {
+    let project = Project::new();
+    fs::write(
+        project.0.join("code/main.ad"),
+        r#"
+fun checked<T:integer+numeric>(n:T) out:T
+    requires(n >= 0) ensures(out > 0) {
+    out=n;
+    if n==0 { return out; }
+    out=n-1;
+}
+fun main(n:int) { print.newline(checked<int>(n)); }
+"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O3"] {
+        success(&project.build(&[level]));
+        for (n, expected) in [
+            ("-1", "precondition"),
+            ("0", "postcondition"),
+            ("1", "postcondition"),
+            ("3", ""),
+        ] {
+            let output = Command::new(
+                project
+                    .0
+                    .join("target")
+                    .join(format!("ConfigTest{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .args(["--n", n])
+            .output()
+            .unwrap();
+            assert_eq!(
+                output.status.success(),
+                expected.is_empty(),
+                "{level} {n}: {output:?}"
+            );
+            if expected.is_empty() {
+                assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "2");
+            } else {
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains(expected),
+                    "{output:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rejects_invalid_contracts_and_bounds() {
+    let project = Project::new();
+    for (signature, expected) in [
+        ("fun f(n:int) out:int requires(out==0)", "not initialized"),
+        ("fun f(n:int) out:int ensures(out)", "bool"),
+        ("fun f(n:int) out:int ensures(missing)", "missing"),
+        (
+            "fun f<T:integer+integer>(n:T) out:T",
+            "duplicate generic constraint",
+        ),
+    ] {
+        fs::write(
+            project.0.join("code/main.ad"),
+            format!("{signature} {{ out=n; }} fun main() {{}}"),
+        )
+        .unwrap();
+        let output = project.build(&[]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn emits_objects_for_each_configured_target() {
+    let project = Project::new();
+    let heading = "[heading]\nname='ConfigTest'\nversion='1.0.0'\ndescription=''\nauthors=[]\n";
+    let settings = project.0.join("settings.toml");
+    fs::write(&settings, format!("{heading}[dev]\ncompileto=['linux-x86-64-gnu','win11-x86-64']\ncompiled_assets_dir='artifacts'\n")).unwrap();
+    success(&project.build(&["--emit", "object"]));
+    let objects = project.0.join("artifacts");
+    let linux = fs::read(objects.join("x86_64-unknown-linux-gnu/ConfigTest.o")).unwrap();
+    let windows = fs::read(objects.join("x86_64-pc-windows-msvc/ConfigTest.obj")).unwrap();
+    assert!(linux.starts_with(b"\x7fELF"));
+    assert!(windows.starts_with(&[0x64, 0x86]));
+    for (targets, diagnostic) in [
+        ("[]", "nonempty"),
+        ("['unknown']", "unsupported target"),
+        ("['auto','auto']", "duplicate"),
+        ("[5]", "strings"),
+    ] {
+        fs::write(&settings, format!("{heading}[dev]\ncompileto={targets}\n")).unwrap();
+        let output = project.build(&["--print-config"]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn supertrait_bounds_and_default_methods_dispatch_on_concrete_receiver() {
+    let project = Project::new();
+    fs::write(
+        project.0.join("code/main.ad"),
+        r#"
+trait Base { fun value() r:int; }
+trait Derived:Base { fun twice() r:int { r=self.value()*2; } }
+class Item(pub n:int) implements Derived { pub fun value() r:int { r=self.n; } }
+fun evaluate<T:Base+Derived>(v:T) r:int ensures(r>=0) { r=v.twice(); }
+fun main() { let item=Item(n=21); print.newline(evaluate<Item>(item)); }
+"#,
+    )
+    .unwrap();
+    success(&project.build(&["-O2"]));
+    let out = Command::new(
+        project
+            .0
+            .join("target")
+            .join(format!("ConfigTest{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .output()
+    .unwrap();
+    assert_eq!(success(&out).trim(), "42");
+}
+
+#[test]
+fn named_arguments_and_defaults_work_for_specializations_and_methods() {
+    let project = Project::new();
+    let definitions = "class Base(pub n:int) { pub fun add(x:int,y:int=4) r:int { r=self.n+x+y; } } fun calc<T:integer>(a:T,b:T=2,c:T=3) r:T requires(a>0) { r=a*b+c; }";
+    let source = project.0.join("code/main.ad");
+    fs::write(&source,format!("{definitions} fun main() {{ let n=Base(n=1); print.newline(n.add(y=calc<int>(c=1,a=3),x=2)); }}")).unwrap();
+    success(&project.build(&[]));
+    let out = Command::new(
+        project
+            .0
+            .join("target")
+            .join(format!("ConfigTest{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .output()
+    .unwrap();
+    assert_eq!(success(&out).trim(), "10");
+    for (args, expected) in [
+        ("1,b=2", "mix"),
+        ("a=1,a=2", "duplicate"),
+        ("x=1", "unknown argument"),
+        ("b=1", "missing required"),
+    ] {
+        fs::write(
+            &source,
+            format!("{definitions} fun main() {{ print(calc<int>({args})); }}"),
+        )
+        .unwrap();
+        let out = project.build(&[]);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn comptime_scalar_expressions_are_checked_before_runtime() {
+    let project = Project::new();
+    let source = project.0.join("code/main.ad");
+    fs::write(&source, "fun main() { print.newline(comptime(2*3+1)); }").unwrap();
+    success(&project.build(&[]));
+    let out = Command::new(
+        project
+            .0
+            .join("target")
+            .join(format!("ConfigTest{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .output()
+    .unwrap();
+    assert_eq!(success(&out).trim(), "7");
+    fs::write(&source, "fun main(n:int) { print.newline(comptime(n+1)); }").unwrap();
+    let out = project.build(&[]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("runtime value"));
+}
+
+#[test]
+fn extension_methods_dispatch_without_changing_class_methods() {
+    let project = Project::new();
+    let source = project.0.join("code/main.ad");
+    fs::write(&source, "class Number(pub value:int) {} extension Number { pub fun doubled() result:int { result=self.value*2; } } fun main() { let number=Number(value=21); print.newline(number.doubled()); }").unwrap();
+    success(&project.build(&[]));
+    let out = Command::new(
+        project
+            .0
+            .join("target")
+            .join(format!("ConfigTest{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .output()
+    .unwrap();
+    assert_eq!(success(&out).trim(), "42");
+    fs::write(&source, "class Number() {} extension Number { pub fun doubled() result:int { result=1; } } extension Number { pub fun doubled() result:int { result=2; } } fun main() {}").unwrap();
+    assert!(String::from_utf8_lossy(&project.build(&[]).stderr).contains("ambiguous extension"));
+}
+
+#[test]
+fn records_reject_missing_fields_and_wrong_field_types() {
+    let project = Project::new();
+    let source = project.0.join("code/main.ad");
+    for (program, expected) in [
+        (
+            "record Point(x:int,y:int) {} fun main() { let p=Point(x=1); }",
+            "requires field 'y'",
+        ),
+        (
+            "record Point(x:int) {} fun main() { let p=Point(x=true); }",
+            "type",
+        ),
+    ] {
+        fs::write(&source, program).unwrap();
+        let output = project.build(&[]);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn record_fields_are_immutable() {
+    let project = Project::new();
+    fs::write(
+        project.0.join("code/main.ad"),
+        "record Point(x:int) {} fun main() { var p=Point(x=1); p.x=2; }",
+    )
+    .unwrap();
+    let output = project.build(&[]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("fields cannot be reassigned"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn record_match_requires_fallback() {
+    let project = Project::new();
+    fs::write(
+        project.0.join("code/main.ad"),
+        "record Point(x:int) {} fun main() { let p=Point(x=1); match p { Point(x=1) => {} } }",
+    )
+    .unwrap();
+    let output = project.build(&[]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("requires a '_' branch"),
+        "{output:?}"
+    );
+}

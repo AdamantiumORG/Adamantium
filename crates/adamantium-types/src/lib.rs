@@ -94,7 +94,7 @@ impl Type {
     pub fn wide_optional_value(self) -> bool {
         matches!(
             self,
-            Self::F128 | Self::Class(_) | Self::List(_) | Self::Optional(_)
+            Self::F128 | Self::Class(_) | Self::Enum(_) | Self::List(_) | Self::Optional(_)
         )
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -300,7 +300,9 @@ pub fn prelude_type(name: &str) -> Option<Type> {
     resolve(name, 0)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[repr(C)]
 pub struct Value {
     pub lo: u64,
@@ -506,12 +508,50 @@ pub fn operation(op: u32, ty: Type, a: Value, b: Value, c: Value) -> Result<Valu
             2 => a.checked_mul(b),
             3 => a.checked_div(b),
             13 => a.checked_rem(b),
+            23 => checked_power(a, b),
             4 => a.checked_neg(),
             6 if b <= c => Some(a.clamp(b, c)),
             _ => None,
         }
         .ok_or("arithmetic overflow, division by zero or invalid clamp range")?;
         return integer(value, ty);
+    }
+    if let Type::Enum(id) = ty
+        && matches!(op, 7 | 8)
+    {
+        let layout = OPTIONAL_STORAGE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .enum_layouts
+            .get(&id)
+            .cloned();
+        if let Some(layout) = layout {
+            let equal = if a.hi != b.hi {
+                false
+            } else {
+                let fields = layout
+                    .get(a.hi as usize)
+                    .ok_or("invalid enum discriminant")?;
+                if a.lo == 0 || b.lo == 0 {
+                    return Err("invalid enum payload pointer".into());
+                }
+                let mut equal = true;
+                for (index, field_ty) in fields.iter().enumerate() {
+                    // SAFETY: checked compiler values point to live arrays with this layout.
+                    let left = unsafe { *(a.lo as *const Value).add(index) };
+                    let right = unsafe { *(b.lo as *const Value).add(index) };
+                    if operation(7, *field_ty, left, right, Value::default())?.lo == 0 {
+                        equal = false;
+                        break;
+                    }
+                }
+                equal
+            };
+            return Ok(Value {
+                lo: (if op == 7 { equal } else { !equal }) as u64,
+                hi: 0,
+            });
+        }
     }
     if matches!(
         ty,
@@ -529,6 +569,23 @@ pub fn operation(op: u32, ty: Type, a: Value, b: Value, c: Value) -> Result<Valu
         Type::F128 => floating::<Quad>(op, a, b, c),
         _ => Err(format!("arithmetic is not supported for {ty}")),
     }
+}
+
+fn checked_power(mut base: i128, mut exponent: i128) -> Option<i128> {
+    if exponent < 0 {
+        return None;
+    }
+    let mut result = 1_i128;
+    while exponent > 0 {
+        if exponent & 1 != 0 {
+            result = result.checked_mul(base)?;
+        }
+        exponent >>= 1;
+        if exponent > 0 {
+            base = base.checked_mul(base)?;
+        }
+    }
+    Some(result)
 }
 /// Collects unreferenced runtime allocations.
 ///
@@ -616,6 +673,7 @@ struct OptionalStorage {
     returns: HashMap<u64, ProvisionalReturn>,
     destroyed_classes: std::collections::HashSet<(u64, u64)>,
     class_layouts: HashMap<u32, Vec<Type>>,
+    enum_layouts: HashMap<u32, Vec<Vec<Type>>>,
     captured_classes: std::collections::HashSet<(u64, u64)>,
     contained_classes: std::collections::HashSet<(u64, u64)>,
     destruction_before: HashMap<(u64, u64), std::collections::HashSet<(u64, u64)>>,
@@ -816,7 +874,7 @@ pub fn capture_owned_class(pointer: u64) {
 pub unsafe fn capture_owned_value(value: Value, ty: Type) {
     fn classes(ty: Type) -> bool {
         match ty {
-            Type::Class(_) => true,
+            Type::Class(_) | Type::Enum(_) => true,
             Type::List(inner) | Type::Optional(inner) => Type::from_id(inner).is_some_and(classes),
             _ => false,
         }
@@ -1091,6 +1149,31 @@ pub fn describe_owned_class(id: u32, fields: Vec<Type>) {
     }
 }
 
+/// Register the payload layout of each variant in discriminant order.
+/// An enum value stores its object pointer in `lo` and discriminant in `hi`.
+pub fn describe_owned_enum(id: u32, variants: Vec<Vec<Type>>) {
+    let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(previous) = storage.enum_layouts.insert(id, variants.clone()) {
+        assert_eq!(previous, variants, "enum ownership layout changed");
+    }
+}
+
+/// Register one variant when layouts are emitted incrementally by a backend.
+pub fn describe_owned_enum_variant(id: u32, variant: u32, fields: Vec<Type>) {
+    let mut storage = OPTIONAL_STORAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let variants = storage.enum_layouts.entry(id).or_default();
+    let index = variant as usize;
+    assert!(
+        index <= variants.len(),
+        "enum variants must be registered in order"
+    );
+    if index == variants.len() {
+        variants.push(fields);
+    } else {
+        assert_eq!(variants[index], fields, "enum ownership layout changed");
+    }
+}
+
 /// Transfer only typed heap edges, never interpreting numeric payloads as roots.
 ///
 /// # Safety
@@ -1112,6 +1195,9 @@ pub unsafe fn transfer_owned_typed_value(
         let identity = match ty {
             Type::List(Type::CHAR_ID) => Some((AllocationKind::Resource, value.lo)),
             Type::Class(_) | Type::List(_) => Some((AllocationKind::Object, value.lo)),
+            Type::Enum(id) if storage.enum_layouts.contains_key(&id) => {
+                Some((AllocationKind::Object, value.lo))
+            }
             Type::Optional(_) if value.hi == 2 => Some((AllocationKind::Value, value.lo)),
             _ => None,
         };
@@ -1166,6 +1252,23 @@ pub unsafe fn transfer_owned_typed_value(
                         .get(&id)
                         .expect("registered class ownership layout");
                     assert!(fields.len() >= layout.len());
+                    pending.extend(fields.iter().zip(layout).map(|(value, ty)| (*value, *ty)));
+                    Some((AllocationKind::Object, value.lo))
+                } else {
+                    None
+                }
+            }
+            Type::Enum(id) if storage.enum_layouts.contains_key(&id) => {
+                if let Some(fields) = storage.objects.get(&value.lo) {
+                    let fields = unsafe { fields.as_ref() };
+                    let layout = storage.enum_layouts[&id]
+                        .get(value.hi as usize)
+                        .expect("valid enum discriminant");
+                    assert_eq!(
+                        fields.len(),
+                        layout.len().max(1),
+                        "enum payload layout mismatch"
+                    );
                     pending.extend(fields.iter().zip(layout).map(|(value, ty)| (*value, *ty)));
                     Some((AllocationKind::Object, value.lo))
                 } else {
@@ -1953,7 +2056,7 @@ pub fn convert(value: Value, from: Type, to: Type) -> Result<Value, String> {
         if from.id() == inner {
             if matches!(from, Type::Class(_)) {
                 capture_owned_class(value.lo);
-            } else if matches!(from, Type::List(_)) {
+            } else if matches!(from, Type::List(_) | Type::Enum(_)) {
                 // SAFETY: conversion receives a live checked native List.
                 unsafe { capture_owned_value(value, from) };
             }
@@ -2037,7 +2140,40 @@ fn display_into(value: Value, ty: Type, output: &mut String) -> Result<(), Strin
         Type::Char => output.push(scalar(value)?),
         Type::Bool => output.push_str(if value.lo == 0 { "false" } else { "true" }),
         Type::None => output.push_str("None"),
-        Type::Enum(_) => write!(output, "{}", value.lo).unwrap(),
+        Type::Enum(id) => {
+            let layout = OPTIONAL_STORAGE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .enum_layouts
+                .get(&id)
+                .cloned();
+            if let Some(layout) = layout {
+                let fields = layout
+                    .get(value.hi as usize)
+                    .ok_or("invalid enum discriminant")?;
+                if value.lo == 0 {
+                    return Err("invalid enum payload pointer".into());
+                }
+                write!(output, "enum#{id}.{}", value.hi).unwrap();
+                if !fields.is_empty() {
+                    output.push('(');
+                    for (index, ty) in fields.iter().enumerate() {
+                        if index != 0 {
+                            output.push_str(", ");
+                        }
+                        // SAFETY: checked enum values point to live arrays with this layout.
+                        display_into(
+                            unsafe { *(value.lo as *const Value).add(index) },
+                            *ty,
+                            output,
+                        )?;
+                    }
+                    output.push(')');
+                }
+            } else {
+                write!(output, "{}", value.lo).unwrap();
+            }
+        }
         Type::Class(_) => output.push_str("<object>"),
         Type::List(Type::CHAR_ID) => {
             with_characters(value, |text| output.push_str(text))?;

@@ -617,6 +617,7 @@ fn infix_parselet(kind: Option<&TokenKind>) -> Option<InfixParselet> {
         TokenKind::Star => (BinaryOperator::Multiply, 7, 8),
         TokenKind::Slash => (BinaryOperator::Divide, 7, 8),
         TokenKind::Percent => (BinaryOperator::Remainder, 7, 8),
+        TokenKind::StarStar | TokenKind::Caret => (BinaryOperator::Power, 9, 9),
         _ => return None,
     };
     Some(InfixParselet {

@@ -13,6 +13,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
             module: 0,
             line,
             column,
+            syntax_context: 0,
         };
         column += 1;
         if c == '\n' {
@@ -83,6 +84,17 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
                 }
                 number_digits(&mut chars, &mut number, &mut column, position)?;
             }
+            if chars.type_suffix_start() {
+                number.push(chars.next().unwrap());
+                column += 1;
+                while chars
+                    .peek()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+                {
+                    number.push(chars.next().unwrap());
+                    column += 1;
+                }
+            }
             Token::Number(number)
         } else if c == '"' || c == '\'' {
             let delimiter = c;
@@ -152,7 +164,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
             } else {
                 Token::String(value)
             }
-        } else if "(){}.;=,:+-*/%[]!<>|&$#".contains(c) {
+        } else if "(){}.;=,:+-*/%^[]!<>|&$#".contains(c) {
             Token::Symbol(c)
         } else {
             return Err(position.error(format!("unexpected character {c:?}")));
@@ -167,6 +179,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<(Token, Position)>, String> {
             module: 0,
             line,
             column,
+            syntax_context: 0,
         },
     ));
     Ok(tokens)
@@ -182,6 +195,9 @@ fn number_digits(
         .peek()
         .is_some_and(|c| c.is_ascii_digit() || *c == '_')
     {
+        if chars.type_suffix_start() {
+            break;
+        }
         let character = chars.next().unwrap();
         *column += 1;
         if character == '_' {
@@ -206,6 +222,17 @@ struct SourceCursor<'a> {
 impl SourceCursor<'_> {
     fn peek(&mut self) -> Option<&char> {
         self.chars.peek()
+    }
+
+    fn type_suffix_start(&self) -> bool {
+        let mut chars = self.chars.clone();
+        chars.next() == Some('_')
+            && chars
+                .clone()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            && !(matches!(chars.peek().copied(), Some('e' | 'E'))
+                && chars.clone().nth(1).is_some_and(|c| c.is_ascii_digit()))
     }
 }
 

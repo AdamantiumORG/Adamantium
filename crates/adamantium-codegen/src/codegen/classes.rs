@@ -1,6 +1,37 @@
 use super::*;
 
 impl Generator {
+    pub(super) fn construct_enum(&mut self, id: u32, variant: u32, fields: &[Expression]) {
+        let mark = self.next_slot;
+        let mut values = Vec::new();
+        for field in fields {
+            self.expression(field);
+            self.clone_expression(field);
+            values.push(self.save());
+        }
+        self.emit(format!(
+            "    mov ecx, {}\n    call ad_object_new\n    mov edx, {variant}",
+            fields.len().max(1)
+        ));
+        let object = self.save();
+        for (index, value) in values.iter().enumerate() {
+            self.load(object);
+            self.emit("    mov r11, rax");
+            self.load(*value);
+            self.emit(format!(
+                "    mov [r11 + {}], rax\n    mov [r11 + {}], rdx",
+                index * 16,
+                index * 16 + 8
+            ));
+        }
+        if self.ownership {
+            self.load(object);
+            self.emit(format!("    mov rcx, rax\n    mov edx, {id}\n    mov r8d, {variant}\n    call ad_owned_enum_init"));
+        }
+        self.load(object);
+        self.next_slot = mark;
+    }
+
     pub(super) fn construct_class(
         &mut self,
         id: u32,
@@ -163,9 +194,12 @@ impl Generator {
         self.cloning_rvalue = matches!(
             value.kind,
             Kind::Construct(..)
+                | Kind::EnumConstruct(..)
                 | Kind::List(..)
                 | Kind::String(..)
                 | Kind::Binary(..)
+                | Kind::Block(..)
+                | Kind::Switch(..)
                 | Kind::MethodCall(..)
         ) || matches!(&value.kind, Kind::Call(name, _) if !name.starts_with('$') || name == "$async.await" || name == "$async.receive");
         self.clone_class(value.ty);
@@ -174,6 +208,34 @@ impl Generator {
 
     pub(super) fn clone_class(&mut self, ty: Type) {
         match ty {
+            Type::Enum(id)
+                if self
+                    .enum_layouts
+                    .get(id as usize)
+                    .is_some_and(|variants| variants.iter().any(|fields| !fields.is_empty())) =>
+            {
+                let variants = self.enum_layouts[id as usize].clone();
+                let mark = self.next_slot;
+                let original = self.save();
+                let done = self.label("enum_clone_count_done");
+                for (variant, fields) in variants.iter().enumerate() {
+                    let next = self.label("enum_clone_next");
+                    self.load(original);
+                    self.emit(format!("    cmp rdx, {variant}\n    jne {next}\n    mov edx, {}\n    jmp {done}\n{next}:", fields.len().max(1)));
+                }
+                self.emit(format!("    mov edx, 1\n{done}:"));
+                self.emit(format!("    mov rcx, {}\n", memory(original, 0)));
+                if self.ownership {
+                    self.emit(format!(
+                        "    mov r8d, {}\n    call ad_owned_clone",
+                        u8::from(self.cloning_rvalue)
+                    ));
+                } else {
+                    self.emit("    call ad_object_clone");
+                }
+                self.emit(format!("    mov rdx, {}", memory(original, 8)));
+                self.next_slot = mark;
+            }
             Type::Class(id)
                 if adamantium_types::collections::collection_types(
                     &self.classes[id as usize].name,

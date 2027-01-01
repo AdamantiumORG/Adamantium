@@ -112,3 +112,13 @@ and cannot be changed through `ADAMANTIUM_LINKER` alone.
 toolchain. The CLI discovers both tools relative to its own executable. The
 packaging smoke test removes system compiler tools from `PATH`, creates a new
 project, compiles it, and runs the resulting ELF executable before publication.
+
+A build profile in `settings.toml` can select several targets and an artifact directory.
+
+```toml
+[dev]
+compileto = ["linux-x86-64-gnu", "win11-x86-64"]
+compiled_assets_dir = "artifacts"
+```
+
+Use `["auto"]` for the host. Each target gets a directory named for its canonical triple under the artifact directory (default `target`). Explicit CLI target selection takes precedence. The compiler shares semantic analysis and optimized IR between targets. Use `--emit object` to cross-compile without a foreign runtime. Linking executables still requires a compatible runtime and linker for each target.

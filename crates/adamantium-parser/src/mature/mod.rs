@@ -1,7 +1,9 @@
 use adamantium_ast::mature as ast;
 mod async_syntax;
+mod closure_syntax;
 mod diagnostics;
 mod lexer;
+mod macro_syntax;
 mod parser;
 mod tokens;
 

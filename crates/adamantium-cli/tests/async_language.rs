@@ -104,6 +104,121 @@ fn backends() -> Vec<&'static str> {
 }
 
 #[test]
+fn async_workers_return_associated_value_enums() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; enum Answer { none, value(number:int,text:String) } #[asyncfun] fun worker() r:Answer { r=Answer.value(number=42,text=\"worker\"); } fun main() { let answer=async.await(worker()); print.newline(answer.value.number); print.newline(answer.value.text); }",
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\nworker\n");
+    }
+}
+
+#[test]
+fn async_worker_runs_power_and_numeric_suffixes() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; #[asyncfun] fun worker() r:u64 { let base=2_u64; r=base**5_u64; } fun main() { print.newline(async.await(worker())); }",
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "32\n");
+        assert_eq!(project.run(backend, "-O2"), "32\n");
+    }
+}
+
+#[test]
+fn async_workers_evaluate_switch_expressions() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; #[asyncfun] fun worker() r:int { r=switch true { false => 0, true => 42 }; } fun main() { print.newline(async.await(worker())); }",
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n");
+    }
+}
+
+#[test]
+fn async_workers_switch_on_enum_payload_patterns() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; record Pair(a:int,b:int) {} enum E { none, pair(value:Pair) } #[asyncfun] fun worker() r:int { let value=E.pair(Pair(a=20,b=22)); r=switch value { E.none => 0, E.pair(value=Pair(a=x,b=y)) => x+y }; } fun main() { print.newline(async.await(worker())); }",
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n");
+    }
+}
+
+#[test]
+fn async_workers_evaluate_value_blocks_with_captures() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; #[asyncfun] fun worker(base:int) r:int { r={ let delta=22; switch base { 20 => base+delta, _ => 0 } }; } fun main() { print.newline(async.await(worker(20))); }",
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n");
+    }
+}
+
+#[test]
+fn async_value_block_returns_owned_enum_payload() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; class Item(pub value:int) { fun __remove__() { print.newline(99); } } enum E { some(item:Item) } #[asyncfun] fun worker() r:E { r={ let local=E.some(Item(value=42)); local }; } fun main() { let value=async.await(worker()); print.newline(value.some.item.value); }",
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n99\n99\n");
+    }
+}
+
+#[test]
+fn generic_enum_record_switch_and_value_block_integrate_with_async() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; record Item(n:int) {} enum Box<T> { empty, full(value:T) } #[asyncfun] fun worker() r:Box<Item> { r={ let item=Item(n=42); Box<Item>.full(item) }; } fun main() { let item=async.await(worker()); let number=switch item { Box<Item>.empty => 0, Box<Item>.full(value=Item(n=x)) => { let answer=x; answer } }; print.newline(number); }",
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n");
+        assert_eq!(project.run(backend, "-O2"), "42\n");
+    }
+}
+
+#[test]
+fn async_worker_calls_closure_with_captured_enum_payload() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; enum E { some(n:int) } #[asyncfun] fun worker() r:int { let value=E.some(20); let add=closure Adder[value:E](x:int) answer:int { answer=value.some.n+x; }; r=add(22); } fun main() { print.newline(async.await(worker())); }",
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n");
+    }
+}
+
+#[test]
+fn async_worker_runs_macro_expansion_through_native_backends() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; macro twice($value) { $value+$value } #[asyncfun] fun worker() r:int { r=twice!(21); } fun main() { print.newline(async.await(worker())); }",
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n");
+    }
+}
+
+#[test]
+fn macro_closure_generic_enum_pattern_block_and_async_integrate() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; record Item(n:int) {} enum Box<T> { empty, full(value:T) } fun adjust(value:int) r:int { r=value; } macro tweak($value) { adjust($value) } macro reader($captured) { closure Reader[$captured:Box<Item>]() answer:int { answer=switch $captured { Box<Item>.empty => 0, Box<Item>.full(value=Item(n=x)) => { let result=tweak!(x); result } }; } } #[asyncfun] fun worker() r:int { let adjust=0; let payload=Box<Item>.full(Item(n=42)); let read=reader!(payload); r=read(); } fun main() { print.newline(async.await(worker())); }",
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n");
+        assert_eq!(project.run(backend, "-O2"), "42\n");
+    }
+}
+
+#[test]
+fn async_enum_payloads_transfer_nested_class_ownership() {
+    let project = Project::new(
+        "use std/[async,asyncfun]; class Item(pub value:int) { fun __remove__() { print.newline(99); } } enum E { some(item:Item) } #[asyncfun] fun worker() r:E { r=E.some(Item(value=42)); } fun main() { let value=async.await(worker()); print.newline(value.some.item.value); }",
+    );
+    fs::remove_file(project.0.join("Adamantium.toml")).unwrap();
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n99\n99\n");
+    }
+}
+
+#[test]
 fn async_ranges_include_maxima_and_preserve_nested_control_flow() {
     let project = Project::new(
         r#"
@@ -998,5 +1113,21 @@ fun main() { print.newline(async.await(value())); }
                 assert_eq!(project.run(backend, level), "7\n");
             }
         }
+    }
+}
+
+#[test]
+fn async_worker_returns_record_on_both_backends() {
+    let project = Project::new(
+        r#"
+use std/[async,asyncfun];
+record Result(value:i32) {}
+#[asyncfun]
+fun calculate() result:Result { result=Result(value=42); }
+fun main() { async.configure(1); let task=calculate(); async.spawn(task); let answer=async.await(task); print.newline(answer.value); }
+"#,
+    );
+    for backend in backends() {
+        assert_eq!(project.run(backend, "-O0"), "42\n");
     }
 }

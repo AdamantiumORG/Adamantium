@@ -1,3 +1,4 @@
+use adamantium_semantics::mature::comptime::{arithmetic_code, comparison_code};
 mod analysis;
 pub mod architecture;
 mod dataflow;
@@ -12,7 +13,7 @@ use crate::{
     typed::{Expression, Function, Instruction, Kind, Program},
     types::{self, Type, Value},
 };
-use adamantium_ir::typed::{ArithmeticOperator, ComparisonOperator, LogicalOperator};
+use adamantium_ir::typed::{ArithmeticOperator, LogicalOperator};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Level {
@@ -447,6 +448,8 @@ fn optimize_expression(expression: &mut Expression, constants: &mut HashMap<usiz
         | Kind::Dereference(value)
         | Kind::ListLength(value, _, _)
         | Kind::Field(value, _)
+        | Kind::EnumField(value, _, _)
+        | Kind::EnumTag(value)
         | Kind::Unwrap(value, _) => optimize_expression(value, constants),
         Kind::Binary(_, left, right)
         | Kind::Compare(_, left, right)
@@ -455,7 +458,10 @@ fn optimize_expression(expression: &mut Expression, constants: &mut HashMap<usiz
             optimize_expression(left, constants);
             optimize_expression(right, constants);
         }
-        Kind::Call(_, args) | Kind::Construct(_, args, _) | Kind::Collection(_, _, _, args, _) => {
+        Kind::Call(_, args)
+        | Kind::Construct(_, args, _)
+        | Kind::EnumConstruct(_, _, args)
+        | Kind::Collection(_, _, _, args, _) => {
             for arg in args.iter() {
                 invalidate_offset_argument(arg, constants);
             }
@@ -481,6 +487,28 @@ fn optimize_expression(expression: &mut Expression, constants: &mut HashMap<usiz
         Kind::Try(body) => {
             let mut inner = constants.clone();
             optimize_block(body, &mut inner);
+            constants.clear();
+        }
+        Kind::Block(body, result, _) => {
+            let mut inner = constants.clone();
+            optimize_block(body, &mut inner);
+            optimize_expression(result, &mut inner);
+            constants.clear();
+        }
+        Kind::Switch(subject, _, arms, fallback) => {
+            optimize_expression(subject, constants);
+            for (condition, bindings, guard, result) in arms {
+                optimize_expression(condition, constants);
+                let mut branch_constants = constants.clone();
+                optimize_block(bindings, &mut branch_constants);
+                if let Some(guard) = guard {
+                    optimize_expression(guard, &mut branch_constants);
+                }
+                optimize_expression(result, &mut branch_constants);
+            }
+            if let Some(fallback) = fallback {
+                optimize_expression(fallback, constants);
+            }
             constants.clear();
         }
         Kind::Constant(_) | Kind::String(_) | Kind::Variable(_) | Kind::Address(_) => {}
@@ -619,26 +647,6 @@ fn simplify_arithmetic(
     }
 }
 
-fn arithmetic_code(operator: ArithmeticOperator) -> u32 {
-    match operator {
-        ArithmeticOperator::Add => 0,
-        ArithmeticOperator::Subtract => 1,
-        ArithmeticOperator::Multiply => 2,
-        ArithmeticOperator::Divide => 3,
-        ArithmeticOperator::Remainder => 13,
-    }
-}
-fn comparison_code(operator: ComparisonOperator) -> u32 {
-    match operator {
-        ComparisonOperator::Equal => 7,
-        ComparisonOperator::NotEqual => 8,
-        ComparisonOperator::Less => 9,
-        ComparisonOperator::LessEqual => 10,
-        ComparisonOperator::Greater => 11,
-        ComparisonOperator::GreaterEqual => 12,
-    }
-}
-
 fn pure(expression: &Expression) -> bool {
     match &expression.kind {
         Kind::Constant(_) | Kind::String(_) | Kind::Variable(_) | Kind::Address(_) => true,
@@ -648,14 +656,19 @@ fn pure(expression: &Expression) -> bool {
         | Kind::Convert(_)
         | Kind::ListLength(_, _, _)
         | Kind::Field(_, _)
+        | Kind::EnumField(_, _, _)
+        | Kind::EnumTag(_)
         | Kind::Binary(_, _, _)
         | Kind::Compare(_, _, _)
         | Kind::List(_) => false,
         Kind::Call(_, _)
         | Kind::Collection(_, _, _, _, _)
         | Kind::Construct(_, _, _)
+        | Kind::EnumConstruct(_, _, _)
         | Kind::MethodCall(_, _, _)
+        | Kind::Switch(_, _, _, _)
         | Kind::Try(_)
+        | Kind::Block(_, _, _)
         | Kind::Unwrap(_, _)
         | Kind::Index(_, _, _)
         | Kind::Dereference(_) => false,
@@ -756,6 +769,7 @@ fn collect_calls_block(block: &[Instruction], calls: &mut VecDeque<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adamantium_ir::typed::ComparisonOperator;
 
     fn optimize(program: Program, entry: &str, level: Level) -> Program {
         super::optimize(program, entry, level).unwrap()
@@ -855,6 +869,7 @@ mod tests {
                 ],
             )],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: HashMap::new(),
         };
@@ -906,6 +921,7 @@ mod tests {
                 )],
             )],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: HashMap::new(),
         };
@@ -923,6 +939,7 @@ mod tests {
                 vec![Instruction::Print(variable(4, Type::I32), true)],
             )],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: HashMap::new(),
         };
@@ -1060,6 +1077,7 @@ mod tests {
         let program = Program {
             functions: vec![main, leaf],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: HashMap::new(),
         };
@@ -1108,6 +1126,7 @@ mod tests {
         let program = Program {
             functions: vec![f],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: HashMap::new(),
         };
@@ -1138,6 +1157,7 @@ mod tests {
         let program = Program {
             functions: vec![f],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: HashMap::new(),
         };
@@ -1268,6 +1288,7 @@ mod tests {
                 ),
             ],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: HashMap::new(),
         };
@@ -1386,6 +1407,7 @@ mod tests {
                 ),
             ],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: HashMap::new(),
         };
@@ -1426,6 +1448,7 @@ mod tests {
                 function("unused", vec![Instruction::Return]),
             ],
             class_sizes: Vec::new(),
+            enum_layouts: Vec::new(),
             classes: Vec::new(),
             package_functions: HashMap::new(),
         };
@@ -1451,6 +1474,7 @@ mod tests {
                 function("dead", vec![Instruction::Return]),
             ],
             class_sizes: Vec::new(),
+            enum_layouts: Vec::new(),
             classes: Vec::new(),
             package_functions: HashMap::new(),
         };
@@ -1477,6 +1501,7 @@ mod tests {
                 function("announce", vec![Instruction::Print(value(7), true)]),
             ],
             class_sizes: Vec::new(),
+            enum_layouts: Vec::new(),
             classes: Vec::new(),
             package_functions: HashMap::new(),
         };
@@ -1507,6 +1532,7 @@ mod tests {
                 function("unused", vec![Instruction::Return]),
             ],
             class_sizes: Vec::new(),
+            enum_layouts: Vec::new(),
             classes: Vec::new(),
             package_functions: HashMap::new(),
         };
@@ -1547,6 +1573,7 @@ mod tests {
         let program = Program {
             functions: vec![function],
             class_sizes: Vec::new(),
+            enum_layouts: Vec::new(),
             classes: Vec::new(),
             package_functions: HashMap::new(),
         };
@@ -1608,6 +1635,7 @@ mod tests {
                 ],
             )],
             class_sizes: Vec::new(),
+            enum_layouts: Vec::new(),
             classes: Vec::new(),
             package_functions: HashMap::new(),
         };

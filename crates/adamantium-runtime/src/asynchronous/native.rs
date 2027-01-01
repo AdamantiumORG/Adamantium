@@ -13,6 +13,31 @@ unsafe fn import(value: Value, ty: Type, program: &Arc<Program>, depth: usize) -
         return Err("cyclic or deeply nested native value cannot be transferred".into());
     }
     Ok(match ty {
+        Type::Enum(id)
+            if program
+                .enum_layouts
+                .get(id as usize)
+                .is_some_and(|variants| variants.iter().any(|fields| !fields.is_empty())) =>
+        {
+            let layout = program.enum_layouts[id as usize]
+                .get(value.hi as usize)
+                .ok_or("invalid enum discriminant")?;
+            if value.lo == 0 {
+                return Err("invalid enum payload pointer".into());
+            }
+            let mut fields = Vec::new();
+            for (index, ty) in layout.iter().enumerate() {
+                fields.push(unsafe {
+                    import(
+                        *(value.lo as *const Value).add(index),
+                        *ty,
+                        program,
+                        depth + 1,
+                    )?
+                });
+            }
+            Owned::Enum(id, value.hi as u32, Arc::new(fields))
+        }
         Type::Class(id) => {
             let class = program.classes.get(id as usize).ok_or("invalid class")?;
             if value.lo == 0 && !class.fields.is_empty() {
@@ -94,6 +119,27 @@ unsafe fn import(value: Value, ty: Type, program: &Arc<Program>, depth: usize) -
 fn export(value: Owned) -> Result<Value, String> {
     Ok(match value {
         Owned::Scalar(_, value) => value,
+        Owned::Enum(id, variant, fields) => {
+            let values = fields
+                .iter()
+                .cloned()
+                .map(export)
+                .collect::<Result<Vec<_>, _>>()?;
+            let pointer = types::managed_object(if values.is_empty() {
+                vec![Value::default()].into_boxed_slice()
+            } else {
+                values.into_boxed_slice()
+            }) as u64;
+            if types::ownership_scopes_active() {
+                unsafe {
+                    crate::ad_owned_enum_init(pointer, id, variant);
+                }
+            }
+            Value {
+                lo: pointer,
+                hi: u64::from(variant),
+            }
+        }
         Owned::Handle(value) => types::managed_resource(value),
         Owned::Object(id, ref object) => {
             let fields = object

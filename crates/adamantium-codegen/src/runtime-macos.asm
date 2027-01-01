@@ -31,6 +31,9 @@ extern _ad_owned_heap_field_store
 extern _ad_owned_field_store
 extern _ad_owned_finish
 extern _ad_owned_layout
+extern _ad_owned_enum_layout
+extern _ad_owned_enum_init
+extern _ad_enum_variant_error
 extern _ad_owned_return_typed
 extern _ad_owned_return
 extern _ad_owned_enter
@@ -262,6 +265,33 @@ ad_linux_owned_layout:
     mov rdx, r8
     sub rsp, 8
     call _ad_owned_layout
+    add rsp, 8
+    ret
+
+ad_linux_owned_enum_layout:
+    mov edi, ecx
+    mov esi, edx
+    mov rdx, r8
+    mov rcx, r9
+    sub rsp, 8
+    call _ad_owned_enum_layout
+    add rsp, 8
+    ret
+
+ad_linux_owned_enum_init:
+    mov rdi, rcx
+    mov esi, edx
+    mov edx, r8d
+    sub rsp, 8
+    call _ad_owned_enum_init
+    add rsp, 8
+    ret
+
+ad_linux_enum_variant_error:
+    mov edi, ecx
+    mov esi, edx
+    sub rsp, 8
+    call _ad_enum_variant_error
     add rsp, 8
     ret
 

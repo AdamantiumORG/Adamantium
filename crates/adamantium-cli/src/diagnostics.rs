@@ -350,6 +350,9 @@ pub fn warning_reports(program: &Program) -> Vec<Warning> {
         let mut reads = HashSet::new();
         let mut declared = (0..function.parameters).collect::<HashSet<_>>();
         let mut calls = HashSet::new();
+        for (check, _) in &function.postconditions {
+            visit_statement(check, &mut declared, &mut reads, &mut calls);
+        }
         let mut returned = false;
         let mut warned_unreachable = false;
         for (statement, position) in function.statements.iter().zip(&function.positions) {
@@ -439,6 +442,19 @@ pub fn warning_reports(program: &Program) -> Vec<Warning> {
                     visit(value, &mut reads, &mut calls);
                     for (pattern, body) in arms {
                         visit(&pattern.value, &mut reads, &mut calls);
+                        for (_, test) in &pattern.payload_tests {
+                            visit(test, &mut reads, &mut calls);
+                        }
+                        for (slot, _) in &pattern.bindings {
+                            declared.insert(*slot);
+                        }
+                        declared.extend(pattern.nested_bindings.iter().copied());
+                        for (_, nested) in &pattern.nested_patterns {
+                            let mut nested_reads = HashSet::new();
+                            visit(nested, &mut nested_reads, &mut calls);
+                            nested_reads.retain(|slot| !pattern.nested_bindings.contains(slot));
+                            reads.extend(nested_reads);
+                        }
                         if let Some(guard) = &pattern.guard {
                             visit(guard, &mut reads, &mut calls);
                         }
@@ -520,7 +536,9 @@ pub fn warning_reports(program: &Program) -> Vec<Warning> {
 
 fn visit(expr: &Expr, reads: &mut HashSet<usize>, calls: &mut HashSet<String>) {
     match expr {
-        Expr::Spanned(value, _) => visit(value, reads, calls),
+        Expr::Spanned(value, _) | Expr::Comptime(value) | Expr::NamedArgument(_, value) => {
+            visit(value, reads, calls)
+        }
         Expr::Variable(slot) => {
             reads.insert(*slot);
         }
@@ -535,7 +553,7 @@ fn visit(expr: &Expr, reads: &mut HashSet<usize>, calls: &mut HashSet<String>) {
         | Expr::Present(expr)
         | Expr::Annotated(expr, _)
         | Expr::Cast(expr, _, _) => visit(expr, reads, calls),
-        Expr::Construct(_, fields) => {
+        Expr::Construct(_, fields) | Expr::EnumPayload(_, _, fields) => {
             for (_, value) in fields {
                 visit(value, reads, calls);
             }
@@ -648,6 +666,17 @@ fn visit_statement(
             visit(value, reads, calls);
             for (pattern, body) in arms {
                 visit(&pattern.value, reads, calls);
+                for (_, test) in &pattern.payload_tests {
+                    visit(test, reads, calls);
+                }
+                declared.extend(pattern.bindings.iter().map(|(slot, _)| *slot));
+                declared.extend(pattern.nested_bindings.iter().copied());
+                for (_, nested) in &pattern.nested_patterns {
+                    let mut nested_reads = HashSet::new();
+                    visit(nested, &mut nested_reads, calls);
+                    nested_reads.retain(|slot| !pattern.nested_bindings.contains(slot));
+                    reads.extend(nested_reads);
+                }
                 if let Some(guard) = &pattern.guard {
                     visit(guard, reads, calls);
                 }

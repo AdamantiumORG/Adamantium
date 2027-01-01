@@ -8,6 +8,7 @@ pub enum Operator {
     Multiply,
     Divide,
     Remainder,
+    Power,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum LogicalOperator {
@@ -26,6 +27,8 @@ pub enum Comparison {
 #[derive(Debug)]
 pub enum Expr {
     Spanned(Box<Expr>, Position),
+    Comptime(Box<Expr>),
+    NamedArgument(String, Box<Expr>),
     Integer(i128),
     Decimal(String),
     Char(char),
@@ -33,6 +36,8 @@ pub enum Expr {
     Bool(bool),
     None,
     EnumVariant(Type, u32),
+    EnumPayload(Type, u32, Vec<(String, Expr)>),
+    PatternWildcard,
     Construct(u32, Vec<(String, Expr)>),
     List(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>, Position),
@@ -49,6 +54,8 @@ pub enum Expr {
     Logical(LogicalOperator, Box<Expr>, Box<Expr>),
     Compare(Comparison, Box<Expr>, Box<Expr>),
     Call(Call),
+    Block(Vec<Statement>, Box<Expr>, Vec<usize>),
+    Switch(Box<Expr>, Vec<(MatchPattern, Expr)>, Option<Box<Expr>>),
     Try(Vec<Statement>),
     Offset(usize),
     Dereference(Box<Expr>, Position),
@@ -79,6 +86,10 @@ pub struct Call {
 pub struct MatchPattern {
     pub value: Expr,
     pub guard: Option<Expr>,
+    pub bindings: Vec<(usize, usize)>,
+    pub payload_tests: Vec<(usize, Expr)>,
+    pub nested_patterns: Vec<(usize, Expr)>,
+    pub nested_bindings: Vec<usize>,
 }
 
 #[derive(Debug)]
@@ -130,14 +141,16 @@ pub struct Function {
     pub async_kind: AsyncKind,
     pub name: String,
     pub parameters: usize,
+    pub parameter_defaults: Vec<Option<Expr>>,
     pub optional_parameters: Vec<bool>,
     pub result: Option<usize>,
+    pub postconditions: Vec<(Statement, Position)>,
     pub statements: Vec<Statement>,
     pub positions: Vec<Position>,
     pub types: Vec<Option<Type>>,
     pub bindings: Vec<(String, Position)>,
     pub position: Position,
-    pub owner: Option<u32>,
+    pub owner: Option<Type>,
 }
 #[derive(Clone, Debug)]
 pub struct ClassField {
@@ -155,6 +168,7 @@ pub struct ClassMethod {
 #[derive(Clone, Debug)]
 pub struct ClassDefinition {
     pub async_class: bool,
+    pub record: bool,
     pub id: u32,
     pub name: String,
     pub fields: Vec<ClassField>,
@@ -163,9 +177,11 @@ pub struct ClassDefinition {
 }
 #[derive(Debug)]
 pub struct Program {
+    pub extensions: Vec<(Type, ClassMethod)>,
     pub functions: Vec<Function>,
     pub classes: Vec<ClassDefinition>,
     pub enum_variants: Vec<Vec<String>>,
+    pub enum_payloads: Vec<Vec<Vec<ClassField>>>,
 }
 
 impl From<Operator> for adamantium_ir::typed::ArithmeticOperator {
@@ -176,6 +192,7 @@ impl From<Operator> for adamantium_ir::typed::ArithmeticOperator {
             Operator::Multiply => Self::Multiply,
             Operator::Divide => Self::Divide,
             Operator::Remainder => Self::Remainder,
+            Operator::Power => Self::Power,
         }
     }
 }

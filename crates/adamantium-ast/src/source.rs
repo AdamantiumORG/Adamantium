@@ -4,6 +4,7 @@ pub struct Position {
     pub span: adamantium_ir::Span,
     pub line: usize,
     pub column: usize,
+    pub syntax_context: u64,
 }
 impl Position {
     pub fn error(self, message: impl std::fmt::Display) -> String {

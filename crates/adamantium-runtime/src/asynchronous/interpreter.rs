@@ -98,7 +98,13 @@ fn request_removal(object: &Arc<WorkerObject>) -> bool {
 fn materialize(expression: &Expression, value: Owned) -> Owned {
     if matches!(
         expression.kind,
-        Kind::Construct(..) | Kind::List(..) | Kind::Call(..) | Kind::MethodCall(..)
+        Kind::Construct(..)
+            | Kind::EnumConstruct(..)
+            | Kind::List(..)
+            | Kind::Block(..)
+            | Kind::Switch(..)
+            | Kind::Call(..)
+            | Kind::MethodCall(..)
     ) {
         value
     } else {
@@ -211,6 +217,16 @@ fn expression<'a>(
                 }
                 object
             }
+            Kind::EnumConstruct(id, variant, fields) => {
+                let mut values = Vec::new();
+                for field in fields {
+                    values.push(materialize(field, expression(program, field, frame).await?));
+                }
+                for value in &values {
+                    value.mark_contained();
+                }
+                Owned::Enum(*id, *variant, Arc::new(values))
+            }
             Kind::Field(object, index) => {
                 let object = expression(program, object, frame).await?;
                 let Owned::Object(_, fields) = object else {
@@ -222,6 +238,28 @@ fn expression<'a>(
                     .get(*index)
                     .cloned()
                     .ok_or("invalid object field")?
+            }
+            Kind::EnumField(object, variant, index) => {
+                let object = expression(program, object, frame).await?;
+                let Owned::Enum(_, actual, fields) = object else {
+                    return Err("invalid enum payload".into());
+                };
+                if actual != *variant {
+                    return Err(format!(
+                        "enum payload requires variant {variant}, found {actual}"
+                    ));
+                }
+                fields
+                    .get(*index)
+                    .cloned()
+                    .ok_or("invalid enum payload field")?
+            }
+            Kind::EnumTag(object) => {
+                let object = expression(program, object, frame).await?;
+                let Owned::Enum(_, variant, _) = object else {
+                    return Err("invalid enum value".into());
+                };
+                Owned::number(u64::from(variant))
             }
             Kind::List(values) => {
                 let mut out = Vec::new();
@@ -332,6 +370,7 @@ fn expression<'a>(
                         Arithmetic::Multiply => 2,
                         Arithmetic::Divide => 3,
                         Arithmetic::Remainder => 13,
+                        Arithmetic::Power => 23,
                     };
                     Owned::Scalar(
                         e.ty,
@@ -406,6 +445,37 @@ fn expression<'a>(
                     )
                 }
             },
+            Kind::Switch(subject, slot, arms, fallback) => {
+                let value = expression(program, subject, frame).await?;
+                frame.store(*slot, materialize(subject, value));
+                let mut selected = None;
+                for (condition, bindings, guard, result) in arms {
+                    if expression(program, condition, frame).await?.truthy() {
+                        block(program, bindings, frame).await?;
+                        if match guard {
+                            Some(guard) => expression(program, guard, frame).await?.truthy(),
+                            None => true,
+                        } {
+                            selected = Some(result);
+                            break;
+                        }
+                    }
+                }
+                match selected.or(fallback.as_deref()) {
+                    Some(result) => expression(program, result, frame).await?,
+                    None => return Err("non-exhaustive switch expression".into()),
+                }
+            }
+            Kind::Block(statements, result, locals) => {
+                block(program, statements, frame).await?;
+                let value = expression(program, result, frame).await?;
+                if let Kind::Variable(slot) = result.kind
+                    && locals.contains(&slot)
+                {
+                    frame.store(slot, Owned::none());
+                }
+                value
+            }
             Kind::Address(_) | Kind::Dereference(_) => {
                 return Err("EASYNC001: offsets are unavailable in async workers".into());
             }

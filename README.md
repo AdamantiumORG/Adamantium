@@ -1,6 +1,7 @@
 [![CI](https://github.com/AdamantiumORG/Adamantium/actions/workflows/ci.yml/badge.svg)](https://github.com/AdamantiumORG/Adamantium/actions/workflows/ci.yml)
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE.md)
 [![Status: Early development](https://img.shields.io/badge/status-early_development-orange.svg)](#project-status)
+![Rust](https://img.shields.io/badge/language-Rust-orange?style=for-the-badge&logo=rust)
 ![Stars](https://img.shields.io/github/stars/AdamantiumORG/Adamantium)
 
 

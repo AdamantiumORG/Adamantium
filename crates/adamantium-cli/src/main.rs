@@ -1061,7 +1061,7 @@ fn emit_configured(
     config: Option<&build_config::Config>,
     memory_config: &build_config::Config,
 ) -> Result<PathBuf, String> {
-    let target = root.join("target");
+    let target = memory_config.assets_directory(root);
     fs::create_dir_all(&target).map_err(|e| e.to_string())?;
     let portable = config.map_or_else(portable_backend, |config| Ok(config.portable))?;
     let asm = target.join(format!("{output_name}.asm"));

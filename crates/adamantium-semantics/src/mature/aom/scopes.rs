@@ -10,6 +10,7 @@ pub fn heap(ty: Type) -> bool {
         ty,
         Type::List(_)
             | Type::Class(_)
+            | Type::Enum(_)
             | Type::Optional(_)
             | Type::Task(_)
             | Type::Actor(_)
@@ -520,6 +521,10 @@ pub fn worker_image(program: &super::super::Program, ownership: bool) -> Vec<u8>
         fn expression(&self, e: &mut Expression) {
             match &mut e.kind {
                 Kind::Try(body) => self.block(body, true),
+                Kind::Block(body, result, _) => {
+                    self.block(body, true);
+                    self.expression(result);
+                }
                 Kind::Negate(a)
                 | Kind::Not(a)
                 | Kind::Test(_, a)
@@ -527,6 +532,8 @@ pub fn worker_image(program: &super::super::Program, ownership: bool) -> Vec<u8>
                 | Kind::Unwrap(a, _)
                 | Kind::ListLength(a, _, _)
                 | Kind::Field(a, _)
+                | Kind::EnumField(a, _, _)
+                | Kind::EnumTag(a)
                 | Kind::Dereference(a) => self.expression(a),
                 Kind::Binary(_, a, b)
                 | Kind::Compare(_, a, b)
@@ -537,6 +544,7 @@ pub fn worker_image(program: &super::super::Program, ownership: bool) -> Vec<u8>
                 }
                 Kind::Call(_, args)
                 | Kind::Construct(_, args, _)
+                | Kind::EnumConstruct(_, _, args)
                 | Kind::Collection(_, _, _, args, _)
                 | Kind::List(args) => {
                     for arg in args {
@@ -547,6 +555,20 @@ pub fn worker_image(program: &super::super::Program, ownership: bool) -> Vec<u8>
                     self.expression(object);
                     for arg in args {
                         self.expression(arg);
+                    }
+                }
+                Kind::Switch(subject, _, arms, fallback) => {
+                    self.expression(subject);
+                    for (condition, bindings, guard, result) in arms {
+                        self.expression(condition);
+                        self.block(bindings, false);
+                        if let Some(guard) = guard {
+                            self.expression(guard);
+                        }
+                        self.expression(result);
+                    }
+                    if let Some(fallback) = fallback {
+                        self.expression(fallback);
                     }
                 }
                 Kind::Constant(_) | Kind::Variable(_) | Kind::Address(_) | Kind::String(_) => {}

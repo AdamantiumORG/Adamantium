@@ -93,6 +93,8 @@ fn rewrite_expression(e: &mut Expression, rewrite: &mut impl FnMut(&mut Expressi
         | Kind::Unwrap(a, _)
         | Kind::ListLength(a, _, _)
         | Kind::Field(a, _)
+        | Kind::EnumField(a, _, _)
+        | Kind::EnumTag(a)
         | Kind::Dereference(a) => rewrite_expression(a, rewrite),
         Kind::Binary(_, a, b)
         | Kind::Compare(_, a, b)
@@ -103,6 +105,7 @@ fn rewrite_expression(e: &mut Expression, rewrite: &mut impl FnMut(&mut Expressi
         }
         Kind::Call(_, args)
         | Kind::Construct(_, args, _)
+        | Kind::EnumConstruct(_, _, args)
         | Kind::Collection(_, _, _, args, _)
         | Kind::List(args) => {
             for arg in args {
@@ -116,6 +119,24 @@ fn rewrite_expression(e: &mut Expression, rewrite: &mut impl FnMut(&mut Expressi
             }
         }
         Kind::Try(body) => rewrite_block(body, rewrite),
+        Kind::Block(body, result, _) => {
+            rewrite_block(body, rewrite);
+            rewrite_expression(result, rewrite);
+        }
+        Kind::Switch(subject, _, arms, fallback) => {
+            rewrite_expression(subject, rewrite);
+            for (condition, bindings, guard, result) in arms {
+                rewrite_expression(condition, rewrite);
+                rewrite_block(bindings, rewrite);
+                if let Some(guard) = guard {
+                    rewrite_expression(guard, rewrite);
+                }
+                rewrite_expression(result, rewrite);
+            }
+            if let Some(fallback) = fallback {
+                rewrite_expression(fallback, rewrite);
+            }
+        }
         Kind::Constant(_) | Kind::Variable(_) | Kind::Address(_) | Kind::String(_) => {}
     }
     rewrite(e);

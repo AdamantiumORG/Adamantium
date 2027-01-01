@@ -1,3 +1,5 @@
+use adamantium_ast::{BinaryOperator, Expression};
+
 #[test]
 fn parses_identifier_stream() {
     let tokens = adamantium_lexer::lex("fun main() {}").unwrap();
@@ -49,6 +51,28 @@ fn parser_reports_tokens_instead_of_retokenizing_text() {
     let error = adamantium_parser::parse_expression("a+;", &missing_operand).unwrap_err();
     assert_eq!(error.span.start, 2);
     assert!(error.message.contains("expected"));
+}
+
+#[test]
+fn power_operators_parse_right_associatively() {
+    let source = "2**3^2";
+    let tokens = adamantium_lexer::lex(source).unwrap();
+    let expression = adamantium_parser::parse_expression(source, &tokens).unwrap();
+    let Expression::Binary {
+        operator: BinaryOperator::Power,
+        right,
+        ..
+    } = expression
+    else {
+        panic!("expected power expression");
+    };
+    assert!(matches!(
+        *right,
+        Expression::Binary {
+            operator: BinaryOperator::Power,
+            ..
+        }
+    ));
 }
 
 #[test]

@@ -86,7 +86,8 @@ Boolean matches cover `true` and `false`, either explicitly or through a final
 `_` branch. A missing value is a compile-time error. Branches after both values
 are covered, including a redundant `_`, are unreachable errors. Enum matches
 retain the same finite-domain rules. Integer matches may remain partial.
-Bindings, tuples, and nested structural patterns remain unsupported.
+Enum payload and record patterns can bind fields, test literals, and nest inside
+one another. The language currently has no tuple type.
 
 ```adamantium
 match enabled {
@@ -116,3 +117,26 @@ occurrences of that pattern unreachable. Guarded arms do not prove coverage,
 even with a constant `true` guard; boolean and enum matches still need complete
 unguarded coverage or a final `_`. Guards on `_` are not supported in this
 increment. `break`, `continue` and `return` retain their enclosing meanings.
+
+## Switch expressions and value blocks
+
+`switch` chooses a value. Its branches accept literal, enum, record, and nested
+patterns. Guards run after bindings are available. Boolean and enum switches
+must cover every value, or end with `_`. A record switch can use an
+irrefutable record pattern; other switches require `_`.
+
+```adamantium
+record Pair(left:int,right:int) {}
+enum Choice { empty, pair(value:Pair) }
+
+fun sum(choice:Choice) result:int {
+    result=switch choice {
+        Choice.empty => 0,
+        Choice.pair(value=Pair(left=a,right=b)) => { let total=a+b; total }
+    };
+}
+```
+
+The final expression in a value block supplies its value without a semicolon.
+Names declared in the block have lexical scope. A block can read enclosing
+variables, and owned values returned from it remain live in the enclosing scope.

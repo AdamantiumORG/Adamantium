@@ -209,6 +209,7 @@ mod tests {
                 instructions,
             }],
             class_sizes: vec![],
+            enum_layouts: Vec::new(),
             classes: vec![],
             package_functions: HashMap::new(),
         }

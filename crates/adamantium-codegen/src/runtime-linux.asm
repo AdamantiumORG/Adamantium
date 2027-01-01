@@ -11,6 +11,7 @@ extern ad_object_new
 extern ad_object_clone
 extern ad_list_error
 extern ad_optional_error
+extern ad_enum_variant_error
 extern ad_parse_arguments
 extern ad_try_begin
 extern ad_try_end
@@ -32,6 +33,8 @@ extern ad_owned_field_store
 extern ad_owned_finish
 extern ad_owned_class_hook
 extern ad_owned_layout
+extern ad_owned_enum_layout
+extern ad_owned_enum_init
 extern ad_owned_return_typed
 extern ad_owned_return
 extern ad_owned_enter
@@ -263,6 +266,33 @@ ad_linux_owned_layout:
     mov rdx, r8
     sub rsp, 8
     call ad_owned_layout
+    add rsp, 8
+    ret
+
+ad_linux_owned_enum_layout:
+    mov edi, ecx
+    mov esi, edx
+    mov rdx, r8
+    mov rcx, r9
+    sub rsp, 8
+    call ad_owned_enum_layout
+    add rsp, 8
+    ret
+
+ad_linux_owned_enum_init:
+    mov rdi, rcx
+    mov esi, edx
+    mov edx, r8d
+    sub rsp, 8
+    call ad_owned_enum_init
+    add rsp, 8
+    ret
+
+ad_linux_enum_variant_error:
+    mov edi, ecx
+    mov esi, edx
+    sub rsp, 8
+    call ad_enum_variant_error
     add rsp, 8
     ret
 

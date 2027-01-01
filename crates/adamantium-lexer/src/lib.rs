@@ -129,7 +129,9 @@ pub enum TokenKind {
     MinusEqual,
     Arrow,
     Star,
+    StarStar,
     StarEqual,
+    Caret,
     Slash,
     SlashEqual,
     Percent,
@@ -160,6 +162,7 @@ pub enum Keyword {
     Break,
     Changeable,
     Class,
+    Record,
     Continue,
     Define,
     Else,
@@ -429,6 +432,19 @@ impl<'src> Lexer<'src> {
         self.source.get(self.position..)?.chars().nth(1)
     }
 
+    fn type_suffix_start(&self) -> bool {
+        self.peek() == Some('_')
+            && self
+                .peek_next()
+                .is_some_and(|next| next.is_ascii_alphabetic())
+            && !(matches!(self.peek_next(), Some('e' | 'E'))
+                && self
+                    .source
+                    .get(self.position..)
+                    .and_then(|rest| rest.chars().nth(2))
+                    .is_some_and(|next| next.is_ascii_digit()))
+    }
+
     fn advance(&mut self) -> Option<char> {
         let character = self.peek()?;
         self.position += character.len_utf8();
@@ -504,6 +520,14 @@ impl<'src> Lexer<'src> {
             if suffix.is_empty() {
                 return Err(self.number_error(span, "expected a type after numeric suffix ':'"));
             }
+        } else if self.type_suffix_start() {
+            self.advance();
+            while self
+                .peek()
+                .is_some_and(|value| value.is_ascii_alphanumeric() || value == '_')
+            {
+                self.advance();
+            }
         } else if self
             .peek()
             .is_some_and(|value| value.is_ascii_alphabetic() || value == '_')
@@ -532,6 +556,9 @@ impl<'src> Lexer<'src> {
                 self.advance();
                 previous_digit = true;
             } else if character == '_' {
+                if self.type_suffix_start() {
+                    break;
+                }
                 self.advance();
                 if !previous_digit || !self.peek().is_some_and(|next| next.is_ascii_digit()) {
                     return Err(
@@ -688,6 +715,7 @@ fn compound_symbol(first: char, second: char) -> Option<TokenKind> {
         ('+', '=') => TokenKind::PlusEqual,
         ('-', '=') => TokenKind::MinusEqual,
         ('*', '=') => TokenKind::StarEqual,
+        ('*', '*') => TokenKind::StarStar,
         ('/', '=') => TokenKind::SlashEqual,
         ('%', '=') => TokenKind::PercentEqual,
         ('|', '|') => TokenKind::LogicalOr,
@@ -714,6 +742,7 @@ fn symbol(character: char) -> Option<TokenKind> {
         '+' => TokenKind::Plus,
         '-' => TokenKind::Minus,
         '*' => TokenKind::Star,
+        '^' => TokenKind::Caret,
         '/' => TokenKind::Slash,
         '%' => TokenKind::Percent,
         '!' => TokenKind::Bang,
@@ -736,6 +765,7 @@ pub fn keyword_kind(text: &str) -> Option<TokenKind> {
         "break" => TokenKind::Keyword(Keyword::Break),
         "ch" | "changeable" => TokenKind::Keyword(Keyword::Changeable),
         "class" => TokenKind::Keyword(Keyword::Class),
+        "record" => TokenKind::Keyword(Keyword::Record),
         "continue" => TokenKind::Keyword(Keyword::Continue),
         "define" => TokenKind::Keyword(Keyword::Define),
         "else" => TokenKind::Keyword(Keyword::Else),

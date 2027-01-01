@@ -1,7 +1,7 @@
 use super::*;
 
 fn cli_entry(function: &Function, optimize: bool, ownership: bool, layouts: &str) -> String {
-    if !ownership && optimize && function.parameters == 0 {
+    if !ownership && optimize && function.parameters == 0 && layouts.is_empty() {
         return format!(
             "ad_cli_main:\n    sub rsp, 40\n    call ad_fun_{}\n    add rsp, 40\n    ret\n",
             function.name
@@ -18,7 +18,11 @@ fn cli_entry(function: &Function, optimize: bool, ownership: bool, layouts: &str
             owner = output_size + 16
         )
     } else {
-        String::new()
+        format!(
+            "    mov [rbp - {argc}], rcx\n    mov [rbp - {argv}], rdx\n{layouts}    mov rcx, [rbp - {argc}]\n    mov rdx, [rbp - {argv}]\n",
+            argc = output_size + 24,
+            argv = output_size + 32,
+        )
     };
     let mut text = format!(
         "ad_cli_main:\n    push rbp\n    mov rbp, rsp\n    sub rsp, {frame}\n{owned_enter}    lea r8, [rel ad_argument_specs]\n    mov r9d, {count}\n    lea rax, [rbp - {output_size}]\n    mov [rsp + 32], rax\n    call ad_parse_arguments\n    test eax, eax\n    jnz ad_exit_error\n"
@@ -92,6 +96,7 @@ fn assembly_entry_mode(program: &Program, entry: &str, optimize: bool, ownership
         next_slot: 0,
         max_slot: 0,
         class_sizes: program.class_sizes.clone(),
+        enum_layouts: program.enum_layouts.clone(),
         classes: program.classes.clone(),
         next_label: 0,
         loop_stack: Vec::new(),
@@ -122,6 +127,23 @@ fn assembly_entry_mode(program: &Program, entry: &str, optimize: bool, ownership
             }
             generator.data.push(fields);
             layouts.push_str(&format!("    mov ecx, {id}\n    lea rdx, [rel ad_string_{data}]\n    mov r8d, {}\n    call ad_owned_layout\n", class.fields.len()));
+        }
+    }
+    for (id, variants) in program.enum_layouts.iter().enumerate() {
+        if !variants.iter().any(|fields| !fields.is_empty()) {
+            continue;
+        }
+        for (variant, fields) in variants.iter().enumerate() {
+            let data = generator.data.len();
+            let mut ids = fields
+                .iter()
+                .flat_map(|ty| ty.id().to_le_bytes())
+                .collect::<Vec<_>>();
+            if ids.is_empty() {
+                ids.push(0);
+            }
+            generator.data.push(ids);
+            layouts.push_str(&format!("    mov ecx, {id}\n    mov edx, {variant}\n    lea r8, [rel ad_string_{data}]\n    mov r9d, {}\n    call ad_owned_enum_layout\n", fields.len()));
         }
     }
     generator.emit(cli_entry(main, optimize, ownership, &layouts));
@@ -159,11 +181,11 @@ fn assembly_entry_mode(program: &Program, entry: &str, optimize: bool, ownership
         }
         generator.text.push_str("    db 0\n");
     }
-    if ownership || !optimize || main.parameters != 0 {
+    if ownership || !optimize || main.parameters != 0 || !layouts.is_empty() {
         generator.text.push_str("ad_argument_specs:\n");
-    }
-    if (ownership || !optimize) && main.parameters == 0 {
-        generator.text.push_str("    dq 0\n");
+        if main.parameters == 0 {
+            generator.text.push_str("    dq 0\n");
+        }
     }
     for (index, (name, ty)) in main
         .parameter_names
@@ -193,6 +215,8 @@ fn assembly_entry_mode(program: &Program, entry: &str, optimize: bool, ownership
         for (windows_name, linux_name) in [
             ("ad_exit", "ad_linux_exit"),
             ("ad_owned_class_init", "ad_linux_owned_class_init"),
+            ("ad_owned_enum_init", "ad_linux_owned_enum_init"),
+            ("ad_owned_enum_layout", "ad_linux_owned_enum_layout"),
             ("ad_owned_contain", "ad_linux_owned_contain"),
             ("ad_owned_capture_value", "ad_linux_owned_capture_value"),
             ("ad_owned_capture", "ad_linux_owned_capture"),
@@ -224,6 +248,7 @@ fn assembly_entry_mode(program: &Program, entry: &str, optimize: bool, ownership
             ("ad_object_clone", "ad_linux_object_clone"),
             ("ad_list_error", "ad_linux_list_error"),
             ("ad_optional_error", "ad_linux_optional_error"),
+            ("ad_enum_variant_error", "ad_linux_enum_variant_error"),
             ("ad_parse_arguments", "ad_linux_parse_arguments"),
             ("ad_try_begin", "ad_linux_try_begin"),
             ("ad_try_end", "ad_linux_try_end"),

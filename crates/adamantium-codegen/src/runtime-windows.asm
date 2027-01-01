@@ -33,6 +33,9 @@ extern ad_owned_field_store
 extern ad_owned_finish
 extern ad_owned_class_hook
 extern ad_owned_layout
+extern ad_owned_enum_layout
+extern ad_owned_enum_init
+extern ad_enum_variant_error
 extern ad_owned_return_typed
 extern ad_owned_return
 extern ad_owned_enter

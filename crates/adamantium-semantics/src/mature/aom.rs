@@ -124,7 +124,7 @@ pub fn independent_list(ty: Type) -> bool {
     fn tree(ty: Type) -> bool {
         match ty {
             Type::List(inner) => Type::from_id(inner).is_some_and(tree),
-            Type::Char | Type::Bool | Type::Enum(_) | Type::None => true,
+            Type::Char | Type::Bool | Type::None => true,
             ty => ty.numeric(),
         }
     }
@@ -338,7 +338,7 @@ pub fn independent_field_owners(function: &Function) -> HashSet<usize> {
 // Transfers preserve each type's existing copy behavior: no layout traversal
 // is needed when the old outer value cannot be observed again.
 fn copy_storage(ty: Type) -> bool {
-    matches!(ty, Type::Class(_) | Type::List(_))
+    matches!(ty, Type::Class(_) | Type::Enum(_) | Type::List(_))
 }
 
 struct Node {
@@ -653,10 +653,13 @@ impl SharedCalls {
                     Kind::Call(..)
                     | Kind::MethodCall(..)
                     | Kind::Construct(..)
+                    | Kind::EnumConstruct(..)
                     | Kind::Collection(..)
                     | Kind::Address(_)
                     | Kind::Dereference(_)
-                    | Kind::Try(_) => self.safe = false,
+                    | Kind::Try(_)
+                    | Kind::Block(..)
+                    | Kind::Switch(..) => self.safe = false,
                     _ => {}
                 }
             }
@@ -703,7 +706,10 @@ impl SharedCalls {
                         | Kind::MethodCall(..)
                         | Kind::Collection(..)
                         | Kind::Construct(..)
+                        | Kind::EnumConstruct(..)
                         | Kind::Try(_)
+                        | Kind::Block(..)
+                        | Kind::Switch(..)
                         | Kind::Address(_)
                         | Kind::Dereference(_)
                 ) {

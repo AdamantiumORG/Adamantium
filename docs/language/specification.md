@@ -27,9 +27,9 @@ block comments use `/*` and `*/`. Identifiers are case-sensitive.
 The frozen reserved-word set is:
 
 ```text
-and assert break ch changeable class continue define else enum exit false for fun if
-implements in List loop match not offset oofset or pack panic print priv pub
-return static stc trait true until use var variable warn while
+and assert break ch changeable class continue define else ensures enum exit extension false for fun if
+implements in List closure comptime loop macro match not offset oofset or pack panic print priv pub switch
+record requires return static stc trait true until use var variable warn while
 ```
 
 `None`, built-in type names, and their sized forms are also unavailable as
@@ -52,13 +52,15 @@ not infer their declared types.
 
 Numeric literals may contain underscores between adjacent digits, for example
 `1_000_000` or `65_535:u16`. Separators do not affect the value or inferred type.
+The `_Type` suffix is another spelling of `:Type`, as in `65_535_u16`; it
+works with every numeric type and compatible type alias.
 This applies to all supported integer widths and to digit groups in decimal
 fractions and exponents. Consecutive or trailing separators, and separators next
 to a decimal point, exponent marker, sign or type suffix, are rejected. Names
 beginning with an underscore remain identifiers.
 
 Implicit conversions do not silently change numeric families or widths.
-Explicit `value.as(Type)` conversions are checked by the compiler and checked
+Explicit `value.as(Type)` and `value as Type` conversions are checked by the compiler and checked
 again at runtime when the value can be outside the target range. `None` is
 accepted only where an optional value is allowed. Enum, class, list, function,
 alias, and offset values retain their declared identity and cannot be converted
@@ -78,6 +80,8 @@ return by returning its named result.
 - [Classes](classes.md) defines construction, field and method visibility,
   `self`, value copying, and lifecycle hooks.
 - [Enums](enums.md) defines variant identity and exhaustive matching.
+- [Closures](closures.md) defines named lexical captures and calls.
+- [Macros](macros.md) defines token expansion and introduced-local hygiene.
 - [Generics](generics.md) defines type parameters, specialization, and trait
   constraints.
 - [Traits](traits.md) defines method requirements and `implements` validation.

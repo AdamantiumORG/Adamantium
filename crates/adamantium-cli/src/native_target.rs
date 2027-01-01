@@ -1,20 +1,21 @@
 use crate::*;
 use adamantium_codegen::target::OperatingSystem;
 
-pub fn build(root: &Path, config: &build_config::Config) -> Result<PathBuf, String> {
-    let level = config.level();
-    let (root, name, program) = analyze_configured(root, Some(config))?;
+pub fn build(
+    root: &Path,
+    name: &str,
+    program: &typed::Program,
+    config: &build_config::Config,
+) -> Result<PathBuf, String> {
     let target = config.target;
-    let directory = root.join("target").join(target.triple());
+    let directory = config.assets_directory(root).join(target.triple());
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-    let program =
-        optimizer::optimize_with_inlining(program, "main", level, config.flag("inlining"))?;
     let source = directory.join(format!("{name}.c"));
     fs::write(
         &source,
         configured_build::gc_source(
             source_text(
-                &program,
+                program,
                 "main",
                 config.text("garbage-collector") == "ownership",
             )?,
@@ -65,7 +66,7 @@ pub fn build(root: &Path, config: &build_config::Config) -> Result<PathBuf, Stri
         .map_err(|e| e.to_string())?;
         link_configured(
             &directory,
-            &name,
+            name,
             &object,
             &runtime,
             &executable,

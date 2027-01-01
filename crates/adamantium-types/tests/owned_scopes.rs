@@ -13,6 +13,61 @@ use std::{
 };
 
 struct Tracking;
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn enum_payload_ownership_follows_active_variant_layout() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    use adamantium_types::{Type, describe_owned_enum, transfer_owned_typed_value};
+
+    let baseline = live_storage_allocations();
+    describe_owned_enum(
+        901,
+        vec![
+            vec![Type::I64],
+            vec![Type::List(Type::CHAR_ID), Type::Class(902)],
+        ],
+    );
+    describe_owned_enum(903, vec![vec![Type::Enum(901)]]);
+    adamantium_types::describe_owned_class(902, vec![Type::List(Type::CHAR_ID)]);
+    let caller = enter_owned_scope();
+    let callee = enter_owned_scope();
+    let text = managed_string(b"nested".to_vec().into_boxed_slice());
+    let record = managed_object(vec![text].into_boxed_slice());
+    let payload = managed_object(
+        vec![
+            managed_string(b"direct".to_vec().into_boxed_slice()),
+            Value {
+                lo: record as u64,
+                hi: 0,
+            },
+        ]
+        .into_boxed_slice(),
+    );
+    let outer = managed_object(
+        vec![Value {
+            lo: payload as u64,
+            hi: 1,
+        }]
+        .into_boxed_slice(),
+    );
+    assert_eq!(live_storage_allocations(), baseline + 5);
+    // SAFETY: all arrays and their nested values are fully initialized and live.
+    unsafe {
+        transfer_owned_typed_value(
+            Value {
+                lo: outer as u64,
+                hi: 0,
+            },
+            Type::Enum(903),
+            caller,
+        );
+        leave_owned_scope(callee);
+        assert_eq!(live_storage_allocations(), baseline + 5);
+        leave_owned_scope(caller);
+    }
+    assert_eq!(live_storage_allocations(), baseline);
+}
 static POINTERS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 static FREED: AtomicUsize = AtomicUsize::new(0);
 #[global_allocator]
@@ -55,6 +110,7 @@ unsafe extern "C" fn record_hook(context: usize, value: *const Value) {
 
 #[test]
 fn scopes_free_nested_storage_in_reverse_order_without_tracing() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let outer = enter_owned_scope();
     let borrowed = managed_string(b"borrowed".to_vec().into_boxed_slice());
     let baseline = live_storage_allocations();

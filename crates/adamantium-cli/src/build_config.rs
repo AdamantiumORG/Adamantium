@@ -79,6 +79,8 @@ immediate-binding = true
 nx = true
 "#;
 const PROFILE_KEYS: &[&str] = &[
+    "compileto",
+    "compiled_assets_dir",
     "garbage-collector",
     "on-memory-leak",
     "on-unsafe-code",
@@ -272,6 +274,13 @@ fn resolve(
 }
 impl Config {
     pub fn load(root: &Path, overrides: &Overrides) -> Result<Self, String> {
+        Self::load_targets(root, overrides)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| "configuration: no compilation targets".into())
+    }
+
+    pub fn load_targets(root: &Path, overrides: &Overrides) -> Result<Vec<Self>, String> {
         let path = if root.join("settings.toml").exists() {
             root.join("settings.toml")
         } else {
@@ -456,6 +465,27 @@ impl Config {
         if let Some(level) = values.get("opt-level").and_then(toml::Value::as_integer) {
             values.insert("opt-level".into(), level.to_string().into());
         }
+        if let Some(list) = values.get("compileto")
+            && !overrides.values.contains_key("target")
+            && !sections.contains_key("target")
+        {
+            return compile_targets(list)?
+                .into_iter()
+                .map(|target| {
+                    let mut values = values.clone();
+                    values.insert("target".into(), target.triple().into());
+                    Self::for_target(values, &sections, overrides)
+                })
+                .collect();
+        }
+        Ok(vec![Self::for_target(values, &sections, overrides)?])
+    }
+
+    fn for_target(
+        mut values: toml::Table,
+        sections: &toml::Table,
+        overrides: &Overrides,
+    ) -> Result<Self, String> {
         let triple = string(&values, "target").unwrap_or("native");
         let target_explicit = triple != "native"
             || (overrides.values.contains_key("emit")
@@ -583,6 +613,9 @@ impl Config {
             portable,
         })
     }
+    pub fn assets_directory(&self, root: &Path) -> std::path::PathBuf {
+        root.join(string(&self.values, "compiled_assets_dir").unwrap_or("target"))
+    }
     pub fn flag(&self, key: &str) -> bool {
         self.values
             .get(key)
@@ -635,11 +668,52 @@ impl Config {
         lines.join("\n")
     }
 }
+fn compile_targets(value: &toml::Value) -> Result<Vec<Target>, String> {
+    let list = value
+        .as_array()
+        .filter(|list| !list.is_empty())
+        .ok_or("configuration: compileto requires a nonempty array of target names")?;
+    let mut targets = Vec::new();
+    for item in list {
+        let target = match item
+            .as_str()
+            .ok_or("configuration: compileto entries must be strings")?
+        {
+            "auto" => env!("ADAMANTIUM_HOST_TARGET"),
+            "linux-x86-64-gnu" => "x86_64-unknown-linux-gnu",
+            "win11-x86-64" => "x86_64-pc-windows-msvc",
+            triple => triple,
+        };
+        let target = Target::parse(target)?;
+        if targets.contains(&target) {
+            return Err(format!(
+                "configuration: duplicate compilation target '{}'",
+                target.triple()
+            ));
+        }
+        targets.push(target);
+    }
+    Ok(targets)
+}
+
 fn validate_values(values: &toml::Table) -> Result<(), String> {
     for (key, value) in values {
         let invalid =
             || format!("configuration: invalid or unsupported value for '{key}': {value}");
         match key.as_str() {
+            "compileto" => {
+                compile_targets(value)?;
+            }
+            "compiled_assets_dir" => {
+                let path = Path::new(value.as_str().ok_or_else(invalid)?);
+                if path.as_os_str().is_empty()
+                    || !path
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Err(invalid());
+                }
+            }
             "constant-folding" | "constant-propagation" | "dead-code-elimination" => {
                 return Err(format!(
                     "configuration: individual '{key}' selection is unsupported; select opt-level instead (passes are coupled)"
