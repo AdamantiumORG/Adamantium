@@ -40,7 +40,7 @@ fun main() {
     var numbers = List[1, 2, 3, 4, 5];
 
     for number in numbers {
-        print.newline(number);
+        println(number);
     }
 }
 ```

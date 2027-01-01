@@ -32,14 +32,14 @@ fun main() {
     async.configure(2);
 
     var task = twice(21);
-    print.newline(async.state(task));
+    println(async.state(task));
     async.spawn(task);
-    print.newline(async.await(task));
+    println(async.await(task));
 
     var counter = async.spawn_class(Counter(value=0));
     counter.add(10);
     counter.add(20);
-    print.newline(async.await(counter.read()));
+    println(async.await(counter.read()));
 
     var messages = async.channel(1):Channel[string];
     var writer = async.spawn(publish(messages));

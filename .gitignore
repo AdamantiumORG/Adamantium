@@ -5,6 +5,8 @@
 /fuzz/target/
 /dist/
 /packages/
+/examples/*/target/
+/example-project/target/
 /benchmarks/*/target/
 /benchmarks/*/*/target/
 /benchmarks/language-comparison/counting/adamantium/target/

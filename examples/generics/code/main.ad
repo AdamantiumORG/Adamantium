@@ -3,6 +3,6 @@ fun identity<T>(value:T) result:T {
 }
 
 fun main() {
-    print.newline(identity<int>(42));
-    print.newline(identity<string>("Adamantium"));
+    println(identity<int>(42));
+    println(identity<string>("Adamantium"));
 }

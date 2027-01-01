@@ -2,9 +2,9 @@ enum Status { ready, running, finished }
 
 fun show(status:Status) result:None {
     match status {
-        Status.ready => { print.newline("Ready"); }
-        Status.running => { print.newline("Running"); }
-        Status.finished => { print.newline("Finished"); }
+        Status.ready => { println("Ready"); }
+        Status.running => { println("Running"); }
+        Status.finished => { println("Finished"); }
     }
 }
 

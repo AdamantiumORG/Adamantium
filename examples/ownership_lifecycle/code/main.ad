@@ -1,8 +1,8 @@
 use std/[async,asyncfun];
 class Buffer(pub values:List[int]) {
     fun __remove__() {
-        print.sameline("removed ");
-        print.newline(self.values[0]);
+        print("removed ");
+        println(self.values[0]);
     }
 }
 
@@ -36,6 +36,6 @@ fun main() {
     for i in 0..4 {
         carried[0]=List[i];
     }
-    print.newline(carried[0][0]);
-    print.newline("leaving main");
+    println(carried[0][0]);
+    println("leaving main");
 }

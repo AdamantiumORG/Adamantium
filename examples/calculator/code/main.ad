@@ -10,5 +10,5 @@ fun calculate(left:int,right:int,operation:Operation) result:int {
 }
 
 fun main() {
-    print.newline(calculate(12,3,Operation.multiply));
+    println(calculate(12,3,Operation.multiply));
 }

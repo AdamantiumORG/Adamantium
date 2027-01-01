@@ -19,7 +19,7 @@ class Counter(
     pub &limit:int
 ) {
     fun __new__() {
-        print.newline("Counter created.");
+        println("Counter created.");
     }
 
     pub fun advance(amount:int) result:int {
@@ -31,15 +31,15 @@ class Counter(
 fun main() {
     var numbers = List[1, 2, 3];
     numbers[1] = 20;
-    print.newline(numbers[1]);
-    print.newline(utils:module_add(2,3));
-    print.newline(module_add(4,5));
+    println(numbers[1]);
+    println(utils:module_add(2,3));
+    println(module_add(4,5));
     var add_alias = module_add();
-    print.newline(add_alias(5,6));
-    print.newline(utils/tools:module_multiply(3,4));
-    // print.sameline does not append a newline.
-    print.sameline("Hello, ");
-    print.newline("Adamantium!");
+    println(add_alias(5,6));
+    println(utils/tools:module_multiply(3,4));
+    // print does not append a newline.
+    print("Hello, ");
+    println("Adamantium!");
 
     // Integer inference, explicit integer types, and aliases.
     var inferred_integer = 10;
@@ -55,18 +55,18 @@ fun main() {
     var integer_alias = 20:int;
     var unsigned_alias = 30:u;
 
-    print.newline(inferred_integer);
-    print.newline(signed8);
-    print.newline(signed16);
-    print.newline(signed32);
-    print.newline(signed64);
-    print.newline(tiny_unsigned);
-    print.newline(unsigned8);
-    print.newline(unsigned16);
-    print.newline(unsigned32);
-    print.newline(unsigned64);
-    print.newline(integer_alias);
-    print.newline(unsigned_alias);
+    println(inferred_integer);
+    println(signed8);
+    println(signed16);
+    println(signed32);
+    println(signed64);
+    println(tiny_unsigned);
+    println(unsigned8);
+    println(unsigned16);
+    println(unsigned32);
+    println(unsigned64);
+    println(integer_alias);
+    println(unsigned_alias);
 
     // Floating-point inference, explicit widths, and scientific notation.
     var inferred_float = 1.5;
@@ -76,36 +76,36 @@ fun main() {
     var precise = 1.25:f128;
     var scientific = 1e3:f64;
 
-    print.newline(inferred_float);
-    print.newline(single);
-    print.newline(double);
-    print.newline(float_alias);
-    print.newline(precise);
-    print.newline(scientific);
+    println(inferred_float);
+    println(single);
+    println(double);
+    println(float_alias);
+    println(precise);
+    println(scientific);
 
     // Checked numeric conversions retain the requested destination type.
     var widened_integer = signed16:i64;
     var integer_as_float = inferred_integer:f64;
     var widened_float = single:f64;
-    print.newline(widened_integer);
-    print.newline(integer_as_float);
-    print.newline(widened_float);
+    println(widened_integer);
+    println(integer_as_float);
+    println(widened_float);
 
     // Strings are immutable values, but changeable variables can be reassigned.
     variable changeable message = "Text with a tab:\tquote: \" and slash: \\" :string;
     var copied_message = message;
     message = identity_text("Changed text");
-    print.newline(message);
-    print.newline(copied_message);
-    print.newline("First line\nSecond line");
+    println(message);
+    println(copied_message);
+    println("First line\nSecond line");
 
     var enabled = true:bool;
     enabled = invert(false);
     var missing = None;
     var returned_none = nothing();
-    print.newline(enabled);
-    print.newline(missing);
-    print.newline(returned_none);
+    println(enabled);
+    println(missing);
+    println(returned_none);
 
     // Variables are changeable by default. Both long and short aliases work.
     var arithmetic = 20;
@@ -117,79 +117,79 @@ fun main() {
     arithmetic = arithmetic + 1;
     explicit_changeable = (2 + 3) * 4;
     explicit_changeable = -5;
-    print.newline(arithmetic);
-    print.newline(explicit_changeable);
+    println(arithmetic);
+    println(explicit_changeable);
 
     // Boolean operators short-circuit; / gives the quotient and % the remainder.
     var logical = !false && (true or false);
-    print.newline(logical);
-    print.newline(17/5);
-    print.newline(17%5);
+    println(logical);
+    println(17/5);
+    println(17%5);
     warn("This is an example warning.");
 
     // Value aliases share changes until they are disconnected.
     var shared_value = 10;
     var shared_alias = shared_value.as_variable;
     shared_value = 20;
-    print.newline(shared_alias);
+    println(shared_alias);
     shared_alias.disconect;
     shared_value = 30;
-    print.newline(shared_alias);
+    println(shared_alias);
 
     // Function aliases are callable and may be redirected.
     var calculation = add().as_variable;
-    print.newline(calculation(2,3));
+    println(calculation(2,3));
     calculation = multiply().as_variable;
-    print.newline(calculation(2,3));
+    println(calculation(2,3));
 
     // Comparisons produce bool values. A for range excludes its upper bound.
     if arithmetic >= 10 {
-        print.newline("The if branch ran.");
+        println("The if branch ran.");
     } else {
-        print.newline("The else branch ran.");
+        println("The else branch ran.");
     }
     var while_value = 0;
     while while_value < 2 {
-        print.newline(while_value);
+        println(while_value);
         while_value =+ 1;
     }
     until while_value >= 4 {
-        print.newline(while_value);
+        println(while_value);
         while_value =+ 1;
     }
     for index in 0..3 {
-        print.newline(index);
+        println(index);
     }
     loop {
         while_value =+ 1;
         if while_value == 5 { continue; }
-        print.newline(while_value);
+        println(while_value);
         if while_value >= 6 { break; }
     }
 
     // clamp changes the current value once and uses inclusive bounds.
     var limited = 150;
     limited.clamp(0,100);
-    print.newline(limited);
+    println(limited);
     limited = 150;
-    print.newline(limited);
+    println(limited);
 
     // Static variables cannot be changed after initialization.
     var static fixed = add(2,3);
     var stc short_static = 7;
-    print.newline(fixed);
-    print.newline(short_static);
+    println(fixed);
+    println(short_static);
 
     // Enum variants have their own enum type and print their zero-based index.
     var status = Status.ready;
     var StatusAlias = Status.as_variable;
     status = StatusAlias.ready;
     status = choose_status(Status.running);
-    print.newline(status);
+    println(status);
     match status {
-        Status.ready => { print.newline("Ready"); }
-        Status.running => { print.newline("Running"); }
-        Status.finished => { print.newline("Finished"); }
+        Status.ready => { println("Ready"); }
+        Status.running => { println("Running"); }
+        Status.finished => { println("Finished"); }
     }
 
     // Classes initialize named fields, call __new__, and copy by value.
@@ -198,16 +198,16 @@ fun main() {
     first_counter.advance(first_counter.step);
     var second_counter = first_counter;
     second_counter.value = 20;
-    print.newline(first_counter.value);
-    print.newline(first_counter.limit);
-    print.newline(second_counter.value);
+    println(first_counter.value);
+    println(first_counter.limit);
+    println(second_counter.value);
 
     // Calls can be nested inside expressions and arguments are passed by value.
     var result = add(add(1,2), multiply(3,4));
-    print.newline(result);
-    print.newline(change_copy(inferred_integer));
-    print.newline(inferred_integer);
-    print.newline(explicit_return(21));
+    println(result);
+    println(change_copy(inferred_integer));
+    println(inferred_integer);
+    println(explicit_return(21));
 
     // A None-returning function can also be used as a standalone statement.
     notify();
@@ -249,9 +249,9 @@ fun nothing() result:None {
 }
 
 fun notify() result:None {
-    print.newline("All current features completed.");
+    println("All current features completed.");
 }
 
 fun show_optional($value:int) result:None {
-    print.newline(value);
+    println(value);
 }

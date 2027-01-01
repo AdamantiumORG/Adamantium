@@ -1,6 +1,6 @@
 class Counter(pub value:int) {
     fun __new__() {
-        print.newline("Counter created");
+        println("Counter created");
     }
 
     pub fun increment() result:int {
@@ -11,6 +11,6 @@ class Counter(pub value:int) {
 
 fun main() {
     var counter = Counter(value=0);
-    print.newline(counter.increment());
-    print.newline(counter.increment());
+    println(counter.increment());
+    println(counter.increment());
 }

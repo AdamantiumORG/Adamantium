@@ -8,5 +8,5 @@ class Item(pub text:string) implements Named {
 
 fun main() {
     var item = Item(text="Example item");
-    print.newline(item.name());
+    println(item.name());
 }
