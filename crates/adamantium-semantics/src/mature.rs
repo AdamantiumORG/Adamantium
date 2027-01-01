@@ -247,6 +247,28 @@ fn check_with_mismatch(
             }
         }
     }
+    for (ty, value) in &program.constants {
+        let mut checker = Checker {
+            checking_postcondition: false,
+            postconditions: &[],
+            empty_functions: &empty_functions,
+            mismatch,
+            location,
+            types: Vec::new(),
+            signatures: &signatures,
+            classes: &program.classes,
+            extensions: &program.extensions,
+            enum_variants: &program.enum_variants,
+            enum_payloads: &program.enum_payloads,
+            owner: None,
+            offset_origins: HashMap::new(),
+            removed: HashSet::new(),
+        };
+        let checked = checker.expression(value, Some(*ty))?;
+        if checked.ty != *ty {
+            return Err(format!("constant requires {ty}, found {}", checked.ty));
+        }
+    }
     let mut functions = Vec::new();
     for function in &program.functions {
         let mut checker = Checker {

@@ -177,6 +177,7 @@ pub struct ClassDefinition {
 }
 #[derive(Debug)]
 pub struct Program {
+    pub constants: Vec<(Type, Expr)>,
     pub extensions: Vec<(Type, ClassMethod)>,
     pub functions: Vec<Function>,
     pub classes: Vec<ClassDefinition>,

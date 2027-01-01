@@ -1,5 +1,30 @@
 # Functions
 
+## File constants
+
+Declare a compile-time scalar value at file scope with `const NAME: Type = expression;`.
+The initializer must be a constant expression and is checked even when the name is
+unused. Constants are available in functions and closures; a local binding can
+shadow one. Numeric, boolean, character, and payload-free enum values are supported.
+Owned strings, records, and payload-bearing enums are not compile-time constants.
+Use `pub const` to export a constant from a module; another file can import it
+with `use module:NAME;` or refer to it as `module:NAME`.
+
+```adamantium
+const ANSWER: i64 = 6 * 7;
+
+fun main() {
+    print.newline(ANSWER);
+}
+```
+
+## Printing
+
+`print(value)` writes without a line ending, like `print.sameline(value)`.
+`println(value)` writes a line ending, like `print.newline(value)`.
+All four forms also accept an empty argument list to write only the optional
+line ending.
+
 Functions start with `fun`. Non-main functions declare a named result:
 
 ```adamantium

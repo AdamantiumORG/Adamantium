@@ -57,6 +57,11 @@ struct TraitMethod {
 struct TraitDefinition {
     methods: Vec<TraitMethod>,
 }
+#[derive(Clone)]
+struct ConstantDefinition {
+    ty: Type,
+    value: Vec<PositionedToken>,
+}
 #[derive(Clone, Debug)]
 struct Decorator {
     name: String,
@@ -84,6 +89,8 @@ struct Parser<'src> {
     records: HashSet<String>,
     traits: HashMap<String, TraitDefinition>,
     type_aliases: HashMap<String, Type>,
+    constants: HashMap<String, ConstantDefinition>,
+    constant_stack: Vec<String>,
     loop_depth: usize,
     try_depth: usize,
     lifecycle_hook: Option<String>,
@@ -1081,6 +1088,64 @@ impl Parser<'_> {
         self.type_aliases.insert(name.clone(), ty);
         Ok(name)
     }
+    fn constant_declaration(&mut self) -> Result<(), String> {
+        self.word("const")?;
+        let position = self.position();
+        let name = self.name()?;
+        if self.constants.contains_key(&name) {
+            return Err(position.error(format!("constant '{name}' is already declared")));
+        }
+        self.symbol(':')?;
+        let ty = self.type_name()?;
+        if !ty.numeric() && !matches!(ty, Type::Bool | Type::Char | Type::Enum(_)) {
+            return Err(position.error(format!("const does not support values of type {ty}")));
+        }
+        self.symbol('=')?;
+        let start = self.cursor;
+        let mut depth = 0usize;
+        while self.peek() != &Token::End {
+            match self.peek() {
+                Token::Symbol('(' | '[' | '{') => depth += 1,
+                Token::Symbol(')' | ']' | '}') => depth = depth.saturating_sub(1),
+                Token::Symbol(';') if depth == 0 => break,
+                _ => {}
+            }
+            self.next();
+        }
+        if start == self.cursor {
+            return Err(position.error("const requires a value"));
+        }
+        let value = self.tokens[start..self.cursor].to_vec();
+        self.symbol(';')?;
+        self.constants
+            .insert(name, ConstantDefinition { ty, value });
+        Ok(())
+    }
+    fn constant_expression(&mut self, name: &str, position: Position) -> Result<Expr, String> {
+        if self.constant_stack.iter().any(|entry| entry == name) {
+            return Err(position.error(format!("constant '{name}' depends on itself")));
+        }
+        let definition = self.constants[name].clone();
+        let mut source = definition.value;
+        source.push((Token::End, position));
+        let tokens = std::mem::replace(&mut self.tokens, source);
+        let cursor = std::mem::replace(&mut self.cursor, 0);
+        self.constant_stack.push(name.to_owned());
+        let result = (|| {
+            let value = self.expression(0)?;
+            if self.peek() != &Token::End {
+                return Err(self.position().error("expected end of const expression"));
+            }
+            Ok(Expr::Annotated(
+                Box::new(Expr::Comptime(Box::new(value))),
+                definition.ty,
+            ))
+        })();
+        self.constant_stack.pop();
+        self.tokens = tokens;
+        self.cursor = cursor;
+        result
+    }
     fn writable_variable(&self, name: &str, position: Position) -> Result<usize, String> {
         let slot = self.variable(name, false, position)?;
         if !self.bindings[name].changeable {
@@ -1274,6 +1339,10 @@ impl Parser<'_> {
                 inner
             }
             Token::Word(name) => {
+                if self.constants.contains_key(&name) && !self.bindings.contains_key(&name) {
+                    let value = self.constant_expression(&name, position)?;
+                    return self.finish_expression(value, min_precedence, position);
+                }
                 if let Some(function) =
                     name.strip_prefix(super::macro_syntax::DEFINITION_FUNCTION_PREFIX)
                     && self.peek() == &Token::Symbol('(')
@@ -1810,9 +1879,11 @@ impl Parser<'_> {
                 let slot = self.bind(name, true, changeable, declared, position)?;
                 Statement::Assign(slot, value)
             }
-            Token::Word(word) if word == "print" => {
-                let newline = if self.peek() == &Token::Symbol('(') {
+            Token::Word(word) if word == "print" || word == "println" => {
+                let newline = if word == "println" {
                     true
+                } else if self.peek() == &Token::Symbol('(') {
+                    false
                 } else {
                     self.symbol('.')?;
                     match self.next() {
@@ -1822,7 +1893,12 @@ impl Parser<'_> {
                     }
                 };
                 self.symbol('(')?;
-                let output = Statement::Print(self.expression(0)?, newline);
+                let value = if self.peek() == &Token::Symbol(')') {
+                    Expr::String(Vec::new())
+                } else {
+                    self.expression(0)?
+                };
+                let output = Statement::Print(value, newline);
                 self.symbol(')')?;
                 output
             }
@@ -3661,6 +3737,7 @@ pub fn package_dependencies(source: &str) -> Result<Vec<String>, String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExportKind {
     Function,
+    Constant,
     Enum,
     Class,
     TypeAlias,
@@ -3670,6 +3747,7 @@ impl ExportKind {
     fn name(self) -> &'static str {
         match self {
             Self::Function => "function",
+            Self::Constant => "constant",
             Self::Enum => "enum",
             Self::Class => "class",
             Self::TypeAlias => "type alias",
@@ -3734,12 +3812,13 @@ pub fn parse_modules_with_report(
                     if depth == 0
                         && matches!(
                             keyword.as_str(),
-                            "fun" | "enum" | "class" | "record" | "define" | "trait"
+                            "fun" | "const" | "enum" | "class" | "record" | "define" | "trait"
                         ) =>
                 {
                     if let Token::Word(name) = &tokens[index + 1].0 {
                         let kind = match keyword.as_str() {
                             "fun" => ExportKind::Function,
+                            "const" => ExportKind::Constant,
                             "enum" => ExportKind::Enum,
                             "class" | "record" => ExportKind::Class,
                             "define" => ExportKind::TypeAlias,
@@ -3899,7 +3978,7 @@ pub fn parse_modules_with_report(
                 && matches!(&tokens[index].0, Token::Word(word) if word == "pub" || word == "priv")
                 && tokens
                     .get(index + 1)
-                    .is_some_and(|token| matches!(&token.0, Token::Word(word) if matches!(word.as_str(), "fun" | "class" | "record" | "enum")))
+                    .is_some_and(|token| matches!(&token.0, Token::Word(word) if matches!(word.as_str(), "fun" | "const" | "class" | "record" | "enum")))
             {
                 index += 1;
                 continue;
@@ -3962,13 +4041,18 @@ pub fn parse_modules_with_report(
             {
                 let declaration = depth == 0
                     && index > 0
-                    && matches!(&tokens[index - 1].0, Token::Word(word) if matches!(word.as_str(), "fun" | "enum" | "class" | "record" | "define" | "trait"));
+                    && matches!(&tokens[index - 1].0, Token::Word(word) if matches!(word.as_str(), "fun" | "const" | "enum" | "class" | "record" | "define" | "trait"));
                 let next = tokens.get(index + 1).map(|value| &value.0);
                 let previous = index
                     .checked_sub(1)
                     .and_then(|i| tokens.get(i))
                     .map(|value| &value.0);
                 let reference = match kind {
+                    ExportKind::Constant => {
+                        !matches!(previous, Some(Token::Symbol('.')))
+                            && !matches!(previous, Some(Token::Word(word)) if matches!(word.as_str(), "let" | "var" | "variable"))
+                            && !matches!(next, Some(Token::Symbol(':')))
+                    }
                     ExportKind::Function => {
                         !matches!(previous, Some(Token::Symbol('.')))
                             && (matches!(next, Some(Token::Symbol('(') | Token::Symbol('<')))
@@ -4171,6 +4255,8 @@ fn parse_tokens(
             .into_iter()
             .map(|(name, ty)| (name.to_owned(), ty))
             .collect(),
+        constants: HashMap::new(),
+        constant_stack: Vec::new(),
         loop_depth: 0,
         try_depth: 0,
         lifecycle_hook: None,
@@ -4189,6 +4275,12 @@ fn parse_tokens(
                 position.error("decorator exclusion is valid only on methods of a decorated class")
             );
         }
+        if matches!(parser.peek(), Token::Word(kind) if matches!(kind.as_str(), "trait" | "define" | "enum" | "class" | "record"))
+            && let Some((Token::Word(name), _)) = parser.tokens.get(parser.cursor + 1)
+            && parser.constants.contains_key(name)
+        {
+            return Err(position.error(format!("declaration '{name}' conflicts with a constant")));
+        }
         if parser.peek().is_word("trait") {
             if !decorators.is_empty() {
                 return Err(position.error("traits cannot be decorated"));
@@ -4201,11 +4293,11 @@ fn parse_tokens(
         }
         if matches!(parser.peek(), Token::Word(word) if word == "pub" || word == "priv") {
             parser.next();
-            if !matches!(parser.peek(), Token::Word(word) if matches!(word.as_str(), "fun" | "class" | "record" | "enum"))
+            if !matches!(parser.peek(), Token::Word(word) if matches!(word.as_str(), "fun" | "const" | "class" | "record" | "enum"))
             {
-                return Err(
-                    position.error("pub and priv can annotate only functions, classes and enums")
-                );
+                return Err(position.error(
+                    "pub and priv can annotate only functions, constants, classes and enums",
+                ));
             }
         }
         if parser.peek().is_word("define") {
@@ -4216,6 +4308,24 @@ fn parse_tokens(
             if signatures.contains_key(&name) {
                 return Err(position.error(format!("'{name}' is already declared as a function")));
             }
+            continue;
+        }
+        if parser.peek().is_word("const") {
+            if !decorators.is_empty() {
+                return Err(position.error("constants cannot be decorated"));
+            }
+            if let Some((Token::Word(name), _)) = parser.tokens.get(parser.cursor + 1)
+                && (signatures.contains_key(name)
+                    || parser.classes.contains_key(name)
+                    || parser.enums.contains_key(name)
+                    || parser.traits.contains_key(name)
+                    || parser.type_aliases.contains_key(name))
+            {
+                return Err(
+                    position.error(format!("constant '{name}' conflicts with a declaration"))
+                );
+            }
+            parser.constant_declaration()?;
             continue;
         }
         if parser.peek().is_word("enum") {
@@ -4288,6 +4398,12 @@ fn parse_tokens(
             continue;
         }
         let function = parser.function(&decorators)?;
+        if parser.constants.contains_key(&function.name) {
+            return Err(position.error(format!(
+                "function '{}' conflicts with a constant",
+                function.name
+            )));
+        }
         if parser.traits.contains_key(&function.name) {
             return Err(position.error(format!(
                 "'{}' is already declared as a trait",
@@ -4537,6 +4653,20 @@ fn parse_tokens(
             validate_statement(statement, &signatures)?;
         }
     }
+    parser.bindings.clear();
+    let mut constant_names = parser.constants.keys().cloned().collect::<Vec<_>>();
+    constant_names.sort();
+    let constants = constant_names
+        .iter()
+        .map(|name| {
+            let definition = &parser.constants[name];
+            let ty = definition.ty;
+            let position = definition.value[0].1;
+            parser
+                .constant_expression(name, position)
+                .map(|value| (ty, value))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut classes = parser.classes.into_values().collect::<Vec<_>>();
     classes.sort_by_key(|class| class.id);
     let mut enums = parser.enums.into_values().collect::<Vec<_>>();
@@ -4557,6 +4687,7 @@ fn parse_tokens(
         })
         .collect();
     Ok(Program {
+        constants,
         extensions: parser.extensions,
         functions,
         classes,

@@ -88,6 +88,64 @@ impl Drop for Project {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+#[test]
+fn file_constants_are_checked_and_used_on_both_backends() {
+    let project = Project::new(
+        "const ANSWER: i64 = BASE + 22; const BASE: i64 = 20; const ENABLED: bool = true; fun main() { if ENABLED { print.newline(ANSWER); } let ANSWER=7; print.newline(ANSWER); let read=closure Reader[]() result:i64 { result=BASE+22; }; print.newline(read()); }",
+    );
+    for backend in backends() {
+        for level in ["-O0", "-O2"] {
+            assert_eq!(project.run(backend, level), "42\n7\n42\n");
+        }
+    }
+    let variants = Project::new(
+        "enum State { ready, stopped } const READY:State=State.ready; fun main() { match READY { State.ready => { println(42); } State.stopped => { println(0); } } }",
+    );
+    for backend in backends() {
+        assert_eq!(variants.run(backend, "-O0"), "42\n");
+    }
+}
+
+#[test]
+fn file_constants_reject_non_constant_values_and_cycles() {
+    Project::new("const ANSWER:int = 1/0; fun main() { print.newline(ANSWER); }")
+        .check_error("arithmetic overflow");
+    Project::new("const ANSWER:int = ANSWER+1; fun main() { print.newline(ANSWER); }")
+        .check_error("depends on itself");
+    Project::new("const UNUSED:int = 1/0; fun main() {}").check_error("arithmetic overflow");
+    Project::new("const UNUSED:bool = 42; fun main() {}").check_error("cannot assign or convert");
+    Project::new("const ANSWER:String = \"hello\"; fun main() {}")
+        .check_error("const does not support");
+    Project::new("const value:int=1; fun value() r:int { r=2; } fun main() {}")
+        .check_error("declared twice");
+    Project::new("const Item:int=1; record Item(n:int) {} fun main() {}")
+        .check_error("declared twice");
+}
+
+#[test]
+fn public_file_constant_is_available_through_imports() {
+    let project = Project::new(
+        "pack values; use values:ANSWER; fun main() { print(ANSWER); println(); print.sameline(\"!\"); print.newline(); println(values:ANSWER); }",
+    );
+    fs::write(
+        project.0.join("code/values.ad"),
+        "pub const ANSWER: int = 42; const PRIVATE: int = 7;",
+    )
+    .unwrap();
+    for backend in backends() {
+        for level in ["-O0", "-O2"] {
+            assert_eq!(project.run(backend, level), "42\n!\n42\n");
+        }
+    }
+    let private = Project::new("pack values; use values:PRIVATE; fun main() {}");
+    fs::write(
+        private.0.join("code/values.ad"),
+        "pub const ANSWER: int = 42; const PRIVATE: int = 7;",
+    )
+    .unwrap();
+    private.check_error("private in module");
+}
 fn backends() -> Vec<&'static str> {
     let mut result = vec!["c"];
     if cfg!(target_arch = "x86_64")
@@ -115,11 +173,11 @@ fun main() {
     let a:char='A'; let b:char='è'; let c:char='🔥';
     assert(echo_char(c)=='🔥');
     let maybe:Optional[char]=c; assert(maybe==c);
-    print(a); print(b); print(c);
+    println(a); println(b); println(c);
     let text:String="Caffè";
     assert(text.length()==5); assert(text.byte_length()==6); assert(text.grapheme_length()==5);
     let count=0;
-    for character in text { count+=1; print(character); }
+    for character in text { count+=1; println(character); }
     assert(count==5);
     let list:List[char]=List['C','a','f','f','è'];
     assert(text==list); assert(identity<char>(list)==text);
@@ -135,14 +193,14 @@ fun main() {
     match '🔥' { 'A' => { assert(false); } '🔥' => { assert(true); } }
     let empty:String=""; assert(empty.length()==0); assert(empty.byte_length()==0);
     let joined=text+"🔥"; assert(joined.length()==6); assert(joined.byte_length()==10);
-    let optional:Optional[String]=returned(); print(optional);
-    let box=Box(text=returned()); print(box.text);
-    let nested:List[String]=List["a", "è", "🔥"]; for item in nested { print(item); }
-    let mutable:List[char]="abc"; mutable[1]='🔥'; assert(mutable=="a🔥c"); print(mutable);
+    let optional:Optional[String]=returned(); println(optional);
+    let box=Box(text=returned()); println(box.text);
+    let nested:List[String]=List["a", "è", "🔥"]; for item in nested { println(item); }
+    let mutable:List[char]="abc"; mutable[1]='🔥'; assert(mutable=="a🔥c"); println(mutable);
     let repeated:List[String]=List["old"];
     for i in 0..1000 { repeated=List["Caffè🔥"]; }
     assert(repeated[0]=="Caffè🔥");
-    print('A'.as(u32)); print(128293.as(char));
+    println('A'.as(u32)); println(128293.as(char));
 }
 "#,
     );
@@ -192,7 +250,7 @@ fun main() {
     assert(letters.values()[0]=='è');
     for i in 0..100 { let chosen=rng.choise("è🔥"); assert(chosen=='è' or chosen=='🔥'); }
     let shuffled=rng.shuffle("aè🔥"); assert(shuffled.length()==3); assert(shuffled.byte_length()==7);
-    print("collections ok");
+    println("collections ok");
 }
 "#,
     );

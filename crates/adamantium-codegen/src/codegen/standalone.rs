@@ -113,6 +113,10 @@ mod tests {
     fn standalone_assembly_uses_each_platform_abi() {
         let source = r#"fun main() { print.newline("界🦀"); exit(code=23); }"#;
         let program = crate::typed::check(&crate::syntax::parse(source).unwrap()).unwrap();
+        let nasm_available = std::process::Command::new("nasm")
+            .arg("-v")
+            .output()
+            .is_ok_and(|output| output.status.success());
         for (os, entry, output, exit, section) in [
             (
                 OperatingSystem::Linux,
@@ -145,6 +149,9 @@ mod tests {
             }
             assert!(!assembly.contains("ad_gc_"));
             assert!(!assembly.contains("ad_print"));
+            if !nasm_available {
+                continue;
+            }
             let directory =
                 std::env::temp_dir().join(format!("ad-platform-{}-{os:?}", std::process::id()));
             std::fs::create_dir_all(&directory).unwrap();
