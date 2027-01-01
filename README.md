@@ -102,9 +102,9 @@ enum Status { ready, running, finished }
 
 fun show(status:Status) result:None {
     match status {
-        Status.ready => { print.newline("Ready"); }
-        Status.running => { print.newline("Running"); }
-        Status.finished => { print.newline("Finished"); }
+        Status.ready => { println("Ready"); }
+        Status.running => { println("Running"); }
+        Status.finished => { println("Finished"); }
     }
 }
 ```
@@ -122,7 +122,6 @@ trait Named {
 }
 
 class Item(pub text:string) implements Named {
-    fun __new__() {}
     pub fun name() result:string { result=self.text; }
 }
 ```
@@ -245,7 +244,7 @@ fun main() {
     };
 
     if error != None {
-        print.newline(error);
+        println(error);
     }
 }
 ```
